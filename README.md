@@ -81,6 +81,15 @@ Install (its own MO2 mod, any priority):
   SKSE\Plugins\DeliriumGate.pdb
   SKSE\Plugins\DeliriumGate.ini
 
+1.0.12: Skyrim Delirium 2.x support for the death hook. Delirium 2.x rebuilt its engine, so the
+  pattern for Engine::OnKill no longer matched: deaths DeliriumGate gives to other mods (Maximum
+  Carnage, Dismembering Framework, FEC) were held by Delirium instead, and the finish for NPCs left
+  dying on their feet (stuck at 1 health) never ran. On builds DeliriumGate does not know by time stamp, the
+  death hook now goes on the core's own exported table (DeliriumCore_Get, the onKill entry the host
+  calls from Character::KillImpl): core API versions 4 to 7 (Delirium 1.4 to 2.2) and 8 (newer, 2.4 included).
+  Handing back NPCs Delirium already moves (Release) is still off on 2.x: it needs the engine's
+  internal layout, which changed.
+
 1.0.11: crash fix for the stuck-dying finish (1.0.8 to 1.0.10), on SE and AE. CommonLibSSE-NG 6.7.0
   (the library DeliriumGate is built with) declares one virtual function too many in TESObjectREFR,
   so DeliriumGate's "kill her" called the slot after KillImpl: Actor::DrinkPotion, with the killer

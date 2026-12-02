@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DeliriumGate VERSION 1.0.11 LANGUAGES CXX)
+project(DeliriumGate VERSION 1.0.12 LANGUAGES CXX)
 
 if("${PROJECT_SOURCE_DIR}" STREQUAL "${PROJECT_BINARY_DIR}")
 	message(FATAL_ERROR "in-source builds are not allowed")

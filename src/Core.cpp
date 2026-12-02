@@ -29,6 +29,17 @@
 //   Engine + 0x78: std::mutex (the lock AfterAnimation takes before Release)
 //   Engine + 0xC8 / 0xD0: std::vector<std::unique_ptr<Active>> begin / end
 //   Active + 0x00: the NPC's handle (uint32)
+//
+// Delirium 2.x (Nexus 2.0 to 2.4): the engine was split and rebuilt, so the 1.4.4 first bytes of
+// Engine::OnKill no longer match and the death hook was lost. Every build since 1.4 exports
+// DeliriumCore_Get() -> const CoreApi*, the table the host (SkyrimDelirium.dll) calls the core
+// through; its onKill entry is what the host calls from Character::KillImpl for every NPC death
+// (source: github.com/YoucefNabil/skyrim-delirium, plugin/src/core_api.h and host/main.cpp).
+// When the pattern search cannot find Engine::OnKill, that entry is hooked instead:
+//   CoreApi + 0x00: std::uint32_t version (kCoreApi)
+//   onKill: bool (*)(Actor* victim, Actor* killer, float damage, bool sendEvent, bool ragdollInstant)
+//     versions 4 to 7 (1.4.x to 2.2): CoreApi + 0x68
+//     version 8 (after 2.2, 2.4 included; beginStagger added before onStagger): CoreApi + 0x70
 namespace Core
 {
 	namespace
@@ -57,6 +68,8 @@ namespace Core
 		using TryTakeOver_t = void (*)(void*, RE::Actor*, bool);
 		using OnKill_t = bool (*)(void*, RE::Actor*, RE::Actor*, float, bool, bool);
 		using NoKillMoves_t = void (*)(void*);
+		using ApiOnKill_t = bool (*)(RE::Actor*, RE::Actor*, float, bool, bool);
+		using GetCoreApi_t = const void* (*)();
 		using Release_t = void (*)(void*, std::uint64_t, const char*);
 		using Get_t = void* (*)();
 		using Mtx_t = int (*)(void*);
@@ -66,6 +79,7 @@ namespace Core
 		TryTakeOver_t g_tryTakeOver = nullptr;
 		OnKill_t      g_onKill = nullptr;
 		NoKillMoves_t g_noKillMoves = nullptr;
+		ApiOnKill_t   g_apiOnKill = nullptr;
 		Release_t     g_release = nullptr;
 		Get_t         g_get = nullptr;
 		Mtx_t         g_mtxLock = nullptr;
@@ -123,19 +137,41 @@ namespace Core
 			g_tryTakeOver(a_engine, a_actor, a_dead);
 		}
 
-		bool HookOnKill(void* a_engine, RE::Actor* a_victim, RE::Actor* a_killer, float a_damage, bool a_b1, bool a_b2)
+		// true: another mod gets this death, Delirium must not hold it back
+		bool YieldDeath(RE::Actor* a_victim, RE::Actor* a_killer)
 		{
-			Capture(a_engine);
 			if (Settings::enabled) {
 				if (const char* reason = Rules::DeathReason(a_victim, a_killer)) {
 					Rules::LogYield(a_victim, "killing blow", reason);
 					Rules::NoteYieldedDeath(a_victim, reason);  // and Delirium may not pick up the corpse afterwards
-					return false;  // the game's own death goes through: Carnage / the kill move get it
+					return true;
 				}
+			}
+			return false;
+		}
+
+		bool HookOnKill(void* a_engine, RE::Actor* a_victim, RE::Actor* a_killer, float a_damage, bool a_b1, bool a_b2)
+		{
+			Capture(a_engine);
+			if (YieldDeath(a_victim, a_killer)) {
+				return false;  // the game's own death goes through: Carnage / the kill move get it
 			}
 			const bool held = g_onKill(a_engine, a_victim, a_killer, a_damage, a_b1, a_b2);
 			if (held) {
 				DeathCheck::NoteHeldDeath(a_victim, a_killer);  // watched: finished if Delirium leaves it hanging
+			}
+			return held;
+		}
+
+		// the same, on the core's exported onKill entry (Delirium 2.x)
+		bool HookApiOnKill(RE::Actor* a_victim, RE::Actor* a_killer, float a_damage, bool a_sendEvent, bool a_ragdollInstant)
+		{
+			if (YieldDeath(a_victim, a_killer)) {
+				return false;
+			}
+			const bool held = g_apiOnKill(a_victim, a_killer, a_damage, a_sendEvent, a_ragdollInstant);
+			if (held) {
+				DeathCheck::NoteHeldDeath(a_victim, a_killer);
 			}
 			return held;
 		}
@@ -250,6 +286,58 @@ namespace Core
 			};
 		}
 
+		bool CreateAndEnable(const char* a_name, std::uintptr_t a_target, void* a_detour, void** a_original)
+		{
+			auto status = MH_CreateHook(reinterpret_cast<void*>(a_target), a_detour, a_original);
+			if (status == MH_ERROR_ALREADY_CREATED) {
+				// a reloaded core mapped at the same address as the old one: drop the stale entry, hook again
+				MH_RemoveHook(reinterpret_cast<void*>(a_target));
+				status = MH_CreateHook(reinterpret_cast<void*>(a_target), a_detour, a_original);
+			}
+			if (status != MH_OK) {
+				logger::error("  {}: MH_CreateHook failed ({})", a_name, MH_StatusToString(status));
+				return false;
+			}
+			status = MH_EnableHook(reinterpret_cast<void*>(a_target));
+			if (status != MH_OK) {
+				logger::error("  {}: MH_EnableHook failed ({})", a_name, MH_StatusToString(status));
+				return false;
+			}
+			return true;
+		}
+
+		// Delirium 2.x: the death hook on the core's exported table (see the top of this file)
+		bool InstallApiOnKill(std::uintptr_t a_base)
+		{
+			auto get = reinterpret_cast<GetCoreApi_t>(GetProcAddress(reinterpret_cast<HMODULE>(a_base), "DeliriumCore_Get"));
+			auto* api = get ? static_cast<const std::byte*>(get()) : nullptr;
+			if (!api) {
+				logger::error("  OnKill (core API): DeliriumCore_Get gave nothing, not hooked");
+				return false;
+			}
+			const auto  version = *reinterpret_cast<const std::uint32_t*>(api);
+			std::size_t offset = 0;
+			if (version >= 4 && version <= 7) {
+				offset = 0x68;
+			} else if (version == 8) {
+				offset = 0x70;
+			} else {
+				logger::error("  OnKill (core API): core API version {} is not one DeliriumGate knows (4 to 8), not hooked", version);
+				return false;
+			}
+			const auto target = *reinterpret_cast<const std::uintptr_t*>(api + offset);
+			const auto* nt = NtHeaders(a_base);
+			if (target < a_base || target >= a_base + nt->OptionalHeader.SizeOfImage) {
+				logger::error("  OnKill (core API v{}): entry {:X} is outside the core, not hooked", version, target);
+				return false;
+			}
+			if (!CreateAndEnable("OnKill (core API)", target, reinterpret_cast<void*>(&HookApiOnKill), reinterpret_cast<void**>(&g_apiOnKill))) {
+				return false;
+			}
+			logger::info("  OnKill hooked through the core API (version {}) at core+{:X}", version, target - a_base);
+			return true;
+		}
+
 		bool HookOne(std::uintptr_t a_base, const KnownBuild* a_known, const HookDef& a_def)
 		{
 			std::uintptr_t target = 0;
@@ -268,19 +356,7 @@ namespace Core
 				}
 			}
 
-			auto status = MH_CreateHook(reinterpret_cast<void*>(target), a_def.detour, a_def.original);
-			if (status == MH_ERROR_ALREADY_CREATED) {
-				// a reloaded core mapped at the same address as the old one: drop the stale entry, hook again
-				MH_RemoveHook(reinterpret_cast<void*>(target));
-				status = MH_CreateHook(reinterpret_cast<void*>(target), a_def.detour, a_def.original);
-			}
-			if (status != MH_OK) {
-				logger::error("  {}: MH_CreateHook failed ({})", a_def.name, MH_StatusToString(status));
-				return false;
-			}
-			status = MH_EnableHook(reinterpret_cast<void*>(target));
-			if (status != MH_OK) {
-				logger::error("  {}: MH_EnableHook failed ({})", a_def.name, MH_StatusToString(status));
+			if (!CreateAndEnable(a_def.name, target, a_def.detour, a_def.original)) {
 				return false;
 			}
 			logger::info("  {} hooked at core+{:X}", a_def.name, target - a_base);
@@ -353,6 +429,12 @@ namespace Core
 		int  hooked = 0;
 		auto defs = HookDefs();
 		for (const auto& def : defs) {
+			const bool isOnKill = std::string_view(def.name) == "Engine::OnKill";
+			if (isOnKill && !known && !ScanUnique(base, def.pattern)) {
+				// Delirium 2.x: Engine::OnKill changed; the death hook goes on the core's exported table instead
+				hooked += InstallApiOnKill(base) ? 1 : 0;
+				continue;
+			}
 			hooked += HookOne(base, known, def) ? 1 : 0;
 		}
 		g_hooked = hooked > 0;
