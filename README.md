@@ -81,6 +81,12 @@ Install (its own MO2 mod, any priority):
   SKSE\Plugins\DeliriumGate.pdb
   SKSE\Plugins\DeliriumGate.ini
 
+1.0.13: Skyrim Delirium 2.4 is a known build, like 1.4.4 and 1.4.5: every gate (start, take, ragdoll,
+  death, kill moves) and handing back NPCs Delirium already moves (Release) work on it. Addresses come
+  from the SkyrimDeliriumCore.pdb that 2.4 ships; the engine's layout (lock, NPC list) was checked in
+  its code and is unchanged. 1.0.12 on 2.4 missed the "take" gate (Engine::Activate's first bytes
+  changed) and had Release off.
+
 1.0.12: Skyrim Delirium 2.x support for the death hook. Delirium 2.x rebuilt its engine, so the
   pattern for Engine::OnKill no longer matched: deaths DeliriumGate gives to other mods (Maximum
   Carnage, Dismembering Framework, FEC) were held by Delirium instead, and the finish for NPCs left

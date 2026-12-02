@@ -52,10 +52,24 @@ namespace Core
 			DWORD         imageSize;
 			std::uint32_t eligible, activate, tryTakeOver, onKill, noKillMoves;
 			std::uint32_t get, release, count;
+			// first 8 bytes of eligible, activate, tryTakeOver, onKill, noKillMoves in this build; all zero: the
+			// build is checked against the 1.4.4 patterns in HookDefs() (1.4.4 and 1.4.5)
+			std::array<std::array<std::uint8_t, 8>, 5> head{};
 		};
 		constexpr KnownBuild kKnownBuilds[] = {
 			{ "Skyrim Delirium 1.4.4", 0x6AE0403B, 0x2F8000, 0x0A4360, 0x0C4860, 0x0C8540, 0x0BB060, 0x00E060, 0x00BAB0, 0x0C8260, 0x2D00F4 },
 			{ "Skyrim Delirium 1.4.5", 0x6AE1C2B0, 0x2FD000, 0x0A4750, 0x0C4C50, 0x0C8930, 0x0BB450, 0x00E070, 0x00BAC0, 0x0C8650, 0x2D50F4 },
+			// 2.4 (Nexus file 2026-12-02): addresses from the SkyrimDeliriumCore.pdb it ships (public symbols:
+			// ?Eligible/?Activate/?TryTakeOver/?OnKill/?NoKillMoves/?Get/?Release@Engine@delirium, ?g_count@delirium),
+			// same signatures as 1.4.4. Engine layout checked in Engine::ReleaseAll (core+E990) and Engine::Release
+			// (core+DFA10): lock_ at +0x78, active_ at +0xC8/+0xD0, unchanged; Active + 0 is still the ActorHandle,
+			// and Release still erases the entry and sets g_count (core+3069CC) itself.
+			{ "Skyrim Delirium 2.4", 0x6B0FF919, 0x32F000, 0x0A6EC0, 0x0DB5D0, 0x0DFD20, 0x0BE9D0, 0x00E2D0, 0x00BCC0, 0x0DFA10, 0x3069CC,
+				{ { { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x4C, 0x89, 0x44 },
+					{ 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20, 0x55 },
+					{ 0x48, 0x8B, 0xC4, 0x44, 0x88, 0x40, 0x18, 0x48 },
+					{ 0x48, 0x85, 0xD2, 0x74, 0x3D, 0x44, 0x8B, 0x0D },
+					{ 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74 } } } },
 		};
 
 		constexpr std::size_t   kOffLock = 0x78;
@@ -338,13 +352,17 @@ namespace Core
 			return true;
 		}
 
-		bool HookOne(std::uintptr_t a_base, const KnownBuild* a_known, const HookDef& a_def)
+		bool HookOne(std::uintptr_t a_base, const KnownBuild* a_known, const HookDef& a_def, std::size_t a_index)
 		{
 			std::uintptr_t target = 0;
 			if (a_known) {
 				const auto rva = a_known->*(a_def.rva);
 				target = a_base + rva;
-				if (std::memcmp(reinterpret_cast<const void*>(target), a_def.pattern.data(), a_def.pattern.size()) != 0) {
+				const auto& head = a_known->head[a_index];
+				const bool  ownHead = head[0] != 0;
+				const void* expect = ownHead ? static_cast<const void*>(head.data()) : static_cast<const void*>(a_def.pattern.data());
+				const auto  size = ownHead ? head.size() : a_def.pattern.size();
+				if (std::memcmp(reinterpret_cast<const void*>(target), expect, size) != 0) {
 					logger::error("  {}: bytes at RVA {:X} are not what {} has, not hooked", a_def.name, rva, a_known->name);
 					return false;
 				}
@@ -428,14 +446,15 @@ namespace Core
 
 		int  hooked = 0;
 		auto defs = HookDefs();
-		for (const auto& def : defs) {
-			const bool isOnKill = std::string_view(def.name) == "Engine::OnKill";
+		for (std::size_t i = 0; i < defs.size(); ++i) {
+			const auto& def = defs[i];
+			const bool  isOnKill = std::string_view(def.name) == "Engine::OnKill";
 			if (isOnKill && !known && !ScanUnique(base, def.pattern)) {
-				// Delirium 2.x: Engine::OnKill changed; the death hook goes on the core's exported table instead
+				// unknown Delirium 2.x: Engine::OnKill changed; the death hook goes on the core's exported table instead
 				hooked += InstallApiOnKill(base) ? 1 : 0;
 				continue;
 			}
-			hooked += HookOne(base, known, def) ? 1 : 0;
+			hooked += HookOne(base, known, def, i) ? 1 : 0;
 		}
 		g_hooked = hooked > 0;
 		logger::info("[{}] {} of {} gate hooks in place", a_when, hooked, defs.size());
