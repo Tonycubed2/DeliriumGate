@@ -27,6 +27,7 @@ namespace Settings
 	inline bool  twitchWatch = true;
 	inline bool  settleCorpses = true;        // 5: a corpse still twitching is stopped (its bodies' speed set to 0) until it lies still
 	inline float settleAfterSeconds = 6.0f;   // dead at least this long
+	inline float settleDamping = 5.0f;        // 6: linear and angular damping put on her bodies (game ragdolls: 0.1 / 0.05)
 
 	// [PairedAnimations]
 	inline bool pairedYield = true;  // NPC in a synced/paired animation (bIsSynced): Delirium stays out

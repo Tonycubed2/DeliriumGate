@@ -1,5 +1,4 @@
-Version 5
-New: a living NPC whose head was cut off is killed. A kill move (or gore) that broke off before its kill could leave an enemy headless but alive, getting up and fighting on; DeliriumGate now finishes that death (the game's own death, credited to the killer) once the NPC has been headless and out of any paired animation for 2 seconds (fHeadlessSeconds). Essential NPCs are left alive.
-New: any NPC left flagged "in a kill move" with no paired animation running for 10 seconds (fNpcStuckSeconds) has the flag cleared. While that flag is on the game ignores every hit on them, so they could not be hurt. Before, only the player's own kill moves were watched.
-New: corpses that keep twitching are settled. A corpse still shaking 6 seconds after death (fSettleAfterSeconds) has the speed of its Havok bodies set to 0 until it lies still; its pose and position stay as they are. Seen on Maximum Carnage bodies whose own limbs kept pushing against each other.
-New INI settings: [KillMoves] bNpcKillMoveWatch, fNpcStuckSeconds, bHeadlessKill, fHeadlessSeconds; [TwitchWatch] bSettleCorpses, fSettleAfterSeconds. All on by default.
+Version 6
+Fix: twitching corpses now really settle. In a 40-NPC test fight version 5 settled 68 twitching corpses but only 24 stopped: a Maximum Carnage corpse carries two ragdolls (the game's and Carnage's own copy, about 31 bodies) whose parts keep pushing each other, so the whole body slid on at about 1 m/s between checks. Settled corpses now also get strong damping on their bodies (fSettleDamping, default 5; the game's ragdolls use 0.1), so they brake on every physics step and come to rest.
+Confirmed working in the same fight: a stuck NPC kill move flag was cleared after 10 s (that enemy could be hurt again), and every kill move victim died.
+New INI setting: [TwitchWatch] fSettleDamping (0 = speed 0 only, as in version 5).

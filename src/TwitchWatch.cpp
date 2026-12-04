@@ -396,6 +396,10 @@ namespace TwitchWatch
 
 		// 5: stop a corpse that keeps twitching: every dynamic Havok body of hers gets speed 0, sample after
 		// sample, until she lies still and Havok puts her to sleep. Her pose and position stay as they are.
+		// 6: speed 0 every half second was not enough (68 corpses settled in a 40-NPC fight, only 24 stopped):
+		// a Maximum Carnage corpse carries two ragdolls (the game's and Carnage's "X" copy, 31 bodies) whose
+		// parts keep pushing each other, so the whole body slid on at about 1 m/s. Her bodies now also get
+		// strong damping (fSettleDamping), which brakes them on every physics step, not only when we look.
 		int Settle(RE::Actor* a_actor)
 		{
 			std::vector<RE::NiAVObject*> nodes;
@@ -424,6 +428,10 @@ namespace TwitchWatch
 				}
 				body->motion.linearVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
 				body->motion.angularVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
+				if (Settings::settleDamping > 0.0f) {
+					body->motion.motionState.linearDamping = Settings::settleDamping;
+					body->motion.motionState.angularDamping = Settings::settleDamping;
+				}
 				++count;
 			}
 			return count;
@@ -506,8 +514,8 @@ namespace TwitchWatch
 						const int n = Settle(actor);
 						if (!c.settling && n > 0) {
 							c.settling = true;
-							logger::info("Twitch watch: {:08X} {} settled: speed of her {} bodies set to 0 (repeated until she lies still)",
-								actor->GetFormID(), Name(actor), n);
+							logger::info("Twitch watch: {:08X} {} settled: speed of her {} bodies set to 0 and damping {:.1f} (repeated until she lies still)",
+								actor->GetFormID(), Name(actor), n, Settings::settleDamping);
 						}
 					}
 					if (++c.moving == 1 && !c.twitching) {
