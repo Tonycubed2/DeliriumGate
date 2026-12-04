@@ -27,7 +27,7 @@ namespace Watch
 			if (Settings::enabled && (Settings::deathCheckEnabled || Settings::finishStuckDying)) {
 				DeathCheck::Tick();
 			}
-			if (Settings::enabled && Settings::playerKillMoveWatch) {
+			if (Settings::enabled && (Settings::playerKillMoveWatch || Settings::npcKillMoveWatch || Settings::headlessKill)) {
 				KillMoveWatch::Tick();
 			}
 			if (Settings::enabled && Settings::twitchWatch) {

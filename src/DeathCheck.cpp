@@ -293,4 +293,20 @@ namespace DeathCheck
 	{
 		return a_actor && g_finishing.load() == a_actor->GetFormID();
 	}
+
+	bool FinishDeath(RE::Actor* a_victim, RE::Actor* a_killer)
+	{
+		if (!a_victim) {
+			return false;
+		}
+		g_finishing.store(a_victim->GetFormID());
+		GameCalls::KillImpl(a_victim, a_killer, 0.0f, true, true);  // by ID: CommonLib 6.7.0's virtual KillImpl calls DrinkPotion
+		g_finishing.store(0);
+		return ReallyDead(a_victim);
+	}
+
+	bool IsReallyDead(RE::Actor* a_actor)
+	{
+		return a_actor && ReallyDead(a_actor);
+	}
 }

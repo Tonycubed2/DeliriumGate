@@ -17,8 +17,16 @@ namespace Settings
 	inline float playerKillMoveStuckSeconds = 10.0f;  // kill move flag still on after this long: cleared
 	inline float playerKillMoveControlsAfter = 2.0f;  // controls still off this long after it ended: switched on
 
-	// [TwitchWatch] diagnostics only: corpses that never stop moving, and why first person is blocked
-	inline bool twitchWatch = true;
+	// 5: NPCs (any kill move, not only the player's)
+	inline bool  npcKillMoveWatch = true;          // NPC kill move flag stuck with no paired animation: cleared
+	inline float npcKillMoveStuckSeconds = 10.0f;  // after this long
+	inline bool  headlessKill = true;              // a living NPC with her head cut off is killed (the death the kill move / gore should have dealt)
+	inline float headlessSeconds = 2.0f;           // after she has been headless and out of any paired animation this long
+
+	// [TwitchWatch] corpses that never stop moving (logged), and why first person is blocked
+	inline bool  twitchWatch = true;
+	inline bool  settleCorpses = true;        // 5: a corpse still twitching is stopped (its bodies' speed set to 0) until it lies still
+	inline float settleAfterSeconds = 6.0f;   // dead at least this long
 
 	// [PairedAnimations]
 	inline bool pairedYield = true;  // NPC in a synced/paired animation (bIsSynced): Delirium stays out

@@ -55,6 +55,9 @@ namespace Core
 			// first 8 bytes of eligible, activate, tryTakeOver, onKill, noKillMoves in this build; all zero: the
 			// build is checked against the 1.4.4 patterns in HookDefs() (1.4.4 and 1.4.5)
 			std::array<std::array<std::uint8_t, 8>, 5> head{};
+			// true: the host's deaths come through the core API's onKill entry, which has Engine::OnKill inlined, so a
+			// hook on Engine::OnKill never runs; the death hook goes on the API entry instead
+			bool onKillViaApi = false;
 		};
 		constexpr KnownBuild kKnownBuilds[] = {
 			{ "Skyrim Delirium 1.4.4", 0x6AE0403B, 0x2F8000, 0x0A4360, 0x0C4860, 0x0C8540, 0x0BB060, 0x00E060, 0x00BAB0, 0x0C8260, 0x2D00F4 },
@@ -69,7 +72,10 @@ namespace Core
 					{ 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20, 0x55 },
 					{ 0x48, 0x8B, 0xC4, 0x44, 0x88, 0x40, 0x18, 0x48 },
 					{ 0x48, 0x85, 0xD2, 0x74, 0x3D, 0x44, 0x8B, 0x0D },
-					{ 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74 } } } },
+					{ 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74 } } },
+				// 2.4: the API's onKill (core+22A0) calls DieOnFeet (core+BEA20) itself; Engine::OnKill (core+BE9D0) is
+				// never called, so Carnage deaths were never yielded and Delirium killed Carnage NPCs itself
+				true },
 		};
 
 		constexpr std::size_t   kOffLock = 0x78;
@@ -449,8 +455,9 @@ namespace Core
 		for (std::size_t i = 0; i < defs.size(); ++i) {
 			const auto& def = defs[i];
 			const bool  isOnKill = std::string_view(def.name) == "Engine::OnKill";
-			if (isOnKill && !known && !ScanUnique(base, def.pattern)) {
-				// unknown Delirium 2.x: Engine::OnKill changed; the death hook goes on the core's exported table instead
+			if (isOnKill && ((known && known->onKillViaApi) || (!known && !ScanUnique(base, def.pattern)))) {
+				// Delirium 2.x: Engine::OnKill is inlined into (or changed behind) the core's exported table entry; the
+				// death hook goes on that entry instead
 				hooked += InstallApiOnKill(base) ? 1 : 0;
 				continue;
 			}

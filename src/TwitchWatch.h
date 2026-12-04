@@ -1,6 +1,7 @@
 #pragma once
 
-// Twitch watch (diagnostics only, main thread, from the watch). Changes nothing in the game.
+// Twitch watch (main thread, from the watch). 5: a corpse still twitching fSettleAfterSeconds after death
+// is stopped (bSettleCorpses); everything else here only logs.
 //  - a dead NPC near the player whose bones keep moving long after death ("endless twitching") is
 //    logged once with everything that can hold or drive a ragdoll: kill move / paired animation
 //    state, knock state, Delirium, and every Havok body of the corpse (motion type, collision

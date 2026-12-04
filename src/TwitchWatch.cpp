@@ -6,6 +6,7 @@
 #include <Windows.h>
 
 #include <optional>
+#include <unordered_map>
 
 namespace TwitchWatch
 {
@@ -28,6 +29,7 @@ namespace TwitchWatch
 
 		struct Corpse
 		{
+			bool                         settling = false;
 			Clock::time_point            deadSince{};
 			Clock::time_point            twitchSince{};
 			Clock::time_point            lastLine{};
@@ -45,6 +47,7 @@ namespace TwitchWatch
 		std::uint32_t                          g_tick = 0;
 		std::string                            g_povBlock;
 		bool                                   g_povKnown = false;
+		bool                                   g_referenceLogged = false;  // 1.0.15
 		int                                    g_weaponState = -1;
 
 		double Seconds(Clock::duration a_d)
@@ -82,6 +85,61 @@ namespace TwitchWatch
 				return "null";
 			}
 			return ModuleOf(*reinterpret_cast<void* const*>(a_obj));
+		}
+
+		// 1.0.14: where a body's node hangs in the corpse's 3D (its parents up to the actor's root), so a second set
+		// of bodies (seen: "NPC COMX", "NPC L ThighX" ... on every twitching corpse) shows which subtree, and so
+		// which mod, carries it
+		std::string ParentPath(RE::NiAVObject* a_node, RE::NiAVObject* a_root)
+		{
+			std::string out;
+			int         n = 0;
+			for (auto* p = a_node ? a_node->parent : nullptr; p && n < 12; p = p->parent, ++n) {
+				const char* name = p->name.c_str();
+				out += std::format("{}'{}'", out.empty() ? "" : " < ", name && *name ? name : "(no name)");
+				if (p == a_root) {
+					break;
+				}
+			}
+			return out;
+		}
+
+		const char* RttiName(RE::NiObject* a_obj)
+		{
+			const auto* rtti = a_obj ? a_obj->GetRTTI() : nullptr;
+			return rtti && rtti->GetName() ? rtti->GetName() : "?";
+		}
+
+		// the body's reference (TESHavokUtilities::FindCollidableRef); false if reading it faulted
+		bool BodyOwner(RE::hkpRigidBody* a_body, RE::TESObjectREFR*& a_out)
+		{
+			__try {
+				a_out = RE::TESHavokUtilities::FindCollidableRef(a_body->collidable);
+				return true;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				a_out = nullptr;
+				return false;
+			}
+		}
+
+		// MSVC RTTI class name of a polymorphic object (Havok classes have no Ni RTTI), "?" if none
+		const char* CxxTypeName(const void* a_obj)
+		{
+			if (!a_obj) {
+				return "?";
+			}
+			__try {
+				const auto  vtable = *reinterpret_cast<const std::uintptr_t* const*>(a_obj);
+				const auto* col = reinterpret_cast<const std::uint32_t*>(vtable[-1]);  // RTTICompleteObjectLocator
+				if (!col || col[0] != 1) {
+					return "?";
+				}
+				const auto base = reinterpret_cast<std::uintptr_t>(col) - col[5];  // pSelf: image-relative offset of the locator
+				const auto* type = reinterpret_cast<const char*>(base + col[3]);   // TypeDescriptor
+				return type + 0x10;                                                // decorated name, ".?AV...@@"
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return "?";
+			}
 		}
 
 		bool GraphBool(RE::Actor* a_actor, std::string_view a_name, bool& a_out)
@@ -236,6 +294,18 @@ namespace TwitchWatch
 				lock.emplace(world->worldLock);
 			}
 
+			// 1.0.15: Havok body -> its node name, to name the other side of each joint
+			std::unordered_map<const RE::hkpEntity*, std::string> bodyNames;
+			for (auto* node : nodes) {
+				auto* col = node->collisionObject.get();
+				auto* nicol = col ? col->AsBhkNiCollisionObject() : nullptr;
+				auto* bhk = nicol ? nicol->body.get() : nullptr;
+				auto* rigid = bhk ? skyrim_cast<RE::bhkRigidBody*>(bhk) : nullptr;
+				if (auto* b = rigid ? static_cast<RE::hkpRigidBody*>(rigid->referencedObject.get()) : nullptr) {
+					bodyNames.emplace(b, node->name.c_str());
+				}
+			}
+
 			int count = 0;
 			for (auto* node : nodes) {
 				auto* col = node->collisionObject.get();
@@ -276,8 +346,87 @@ namespace TwitchWatch
 					SmallSize(body->constraintsMaster), body->constraintsSlave.size(),
 					SmallSize(body->actions), actions, SmallSize(body->contactListeners), listeners,
 					VtableModule(bhk));
+				// 1.0.14: the collision object's type and owner, the node's type and owner, and where the node hangs
+				logger::info("      collision {} ({}) on {} ({}) flags {:X}; under {}", RttiName(col), VtableModule(col), RttiName(node),
+					VtableModule(node), static_cast<std::uint32_t>(nicol ? nicol->flags.underlying() : 0), ParentPath(node, a_actor->Get3D()));
+				// 1.0.15: every joint on this body: whose code owns it (instance, data, owner), its type and the other body
+				auto other = [&](RE::hkpEntity* a_e) -> std::string {
+					if (!a_e) {
+						return "world";
+					}
+					if (const auto f = bodyNames.find(a_e); f != bodyNames.end()) {
+						return f->second;
+					}
+					// 4: whose body it is, its layer and motion: what the corpse is touching
+					auto*       rb = static_cast<RE::hkpRigidBody*>(a_e);
+					std::string        owner = "no owner";
+					RE::TESObjectREFR* ref = nullptr;
+					if (!BodyOwner(rb, ref)) {
+						owner = "owner unreadable";
+					} else if (ref) {
+						const char* n = ref->GetName();
+						auto*       base = ref->GetBaseObject();
+						owner = std::format("{:08X} '{}' base {:08X} type {}", ref->GetFormID(), n ? n : "", base ? base->GetFormID() : 0,
+							base ? static_cast<int>(base->GetFormType()) : -1);
+					}
+					const auto f = rb->collidable.broadPhaseHandle.collisionFilterInfo.filter;
+					return std::format("not hers ({}; {}; layer {} motion {} speed {:.2f} m/s)", VtableModule(a_e), owner, f & 0x7F,
+						static_cast<int>(rb->motion.type.get()), Len3(rb->motion.linearVelocity));
+				};
+				auto joint = [&](const char* a_side, RE::hkpConstraintInstance* a_c) {
+					if (!a_c) {
+						return;
+					}
+					auto*       data = a_c->data;
+					const char* cname = a_c->name.data();
+					logger::info("        joint {}: type {} ({}) instance {} data {} owner {} name '{}' userData {:X} bodies {} / {}", a_side,
+						data ? data->GetType() : -1, CxxTypeName(data), VtableModule(a_c), VtableModule(data), VtableModule(a_c->owner), cname ? cname : "",
+						a_c->userData, other(a_c->entities[0]), other(a_c->entities[1]));
+				};
+				for (std::uint16_t i = 0; i < SmallSize(body->constraintsMaster) && i < 12; ++i) {
+					joint("master", SmallAt(body->constraintsMaster, i).constraint);
+				}
+				for (std::int32_t i = 0; i < static_cast<std::int32_t>(body->constraintsSlave.size()) && i < 12; ++i) {
+					joint("slave", body->constraintsSlave[i]);
+				}
 			}
 			logger::info("    {} rigid bodies", count);
+		}
+
+
+		// 5: stop a corpse that keeps twitching: every dynamic Havok body of hers gets speed 0, sample after
+		// sample, until she lies still and Havok puts her to sleep. Her pose and position stay as they are.
+		int Settle(RE::Actor* a_actor)
+		{
+			std::vector<RE::NiAVObject*> nodes;
+			Walk(a_actor->Get3D(), nodes, 0);
+			RE::bhkWorld* world = nullptr;
+			if (auto* cell = a_actor->GetParentCell()) {
+				world = cell->GetbhkWorld();
+			}
+			if (!world || nodes.empty()) {
+				return 0;
+			}
+			RE::BSWriteLockGuard lock{ world->worldLock };
+			int count = 0;
+			for (auto* node : nodes) {
+				auto* col = node->collisionObject.get();
+				auto* nicol = col ? col->AsBhkNiCollisionObject() : nullptr;
+				auto* bhk = nicol ? nicol->body.get() : nullptr;
+				auto* rigid = bhk ? skyrim_cast<RE::bhkRigidBody*>(bhk) : nullptr;
+				auto* body = rigid ? static_cast<RE::hkpRigidBody*>(rigid->referencedObject.get()) : nullptr;
+				if (!body || !body->world) {
+					continue;
+				}
+				const auto type = body->motion.type.get();
+				if (type == RE::hkpMotion::MotionType::kFixed || type == RE::hkpMotion::MotionType::kKeyframed) {
+					continue;
+				}
+				body->motion.linearVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
+				body->motion.angularVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
+				++count;
+			}
+			return count;
 		}
 
 		void Report(RE::Actor* a_actor, Corpse& a_c, RE::PlayerCharacter* a_player, float a_dist, const Clock::time_point& a_now)
@@ -343,8 +492,24 @@ namespace TwitchWatch
 					continue;
 				}
 
+				// 1.0.15: a corpse that died and lies still is logged once a session, as the normal state to compare with
+				if (!g_referenceLogged && moved < kMoveUnits && !c.twitching && !c.reported && Seconds(a_now - c.deadSince) >= 20.0) {
+					g_referenceLogged = true;
+					logger::info("Twitch watch: REFERENCE (still corpse, for comparison): {:08X} {} dead {:.0f} s, {:.0f} units from the player",
+						actor->GetFormID(), Name(actor), Seconds(a_now - c.deadSince), dist);
+					LogBodies(actor);
+				}
 				if (moved >= kMoveUnits) {
 					c.quiet = 0;
+					if (c.twitching && Settings::enabled && Settings::settleCorpses && Seconds(a_now - c.deadSince) >= Settings::settleAfterSeconds &&
+						!actor->IsInKillMove() && !HeldByDelirium(actor)) {
+						const int n = Settle(actor);
+						if (!c.settling && n > 0) {
+							c.settling = true;
+							logger::info("Twitch watch: {:08X} {} settled: speed of her {} bodies set to 0 (repeated until she lies still)",
+								actor->GetFormID(), Name(actor), n);
+						}
+					}
 					if (++c.moving == 1 && !c.twitching) {
 						c.twitchSince = a_now;
 					}

@@ -20,4 +20,9 @@ namespace DeathCheck
 	bool HeldDeath(RE::Actor* a_actor);
 	// DeliriumGate itself is finishing this NPC's death right now: Delirium must not take it again.
 	bool Finishing(RE::Actor* a_actor);
+	// The game's own death for a_victim (Actor::KillImpl), credited to a_killer, with Delirium kept out of it
+	// (main thread). True if she is really dead afterwards.
+	bool FinishDeath(RE::Actor* a_victim, RE::Actor* a_killer);
+	// dying or dead (life state), not just "IsDead" (which is also true for a knocked-down NPC)
+	bool IsReallyDead(RE::Actor* a_actor);
 }

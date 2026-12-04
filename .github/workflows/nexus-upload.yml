@@ -1,6 +1,7 @@
 name: Upload to Nexus Mods
 
-# Manual release: Actions tab -> "Upload to Nexus Mods" -> Run workflow.
+# Runs by itself when release/DeliriumGate.zip changes on main: version from VERSION, changelog from
+# CHANGELOG.txt (one line per change). Manual run (Actions tab -> Run workflow) still works as a fallback.
 # Nothing is built here: it uploads release/DeliriumGate.zip, the DLL Tony built and tested on his PC
 # (SKSE\Plugins\DeliriumGate.dll + .pdb + .ini, LICENSE, THIRD_PARTY_NOTICES.txt), pushed together with
 # the source it was built from. Posts the changelog, then uploads the zip as a new version of the main file.
@@ -10,11 +11,15 @@ name: Upload to Nexus Mods
 # File ID 8260212 and Unique Mod ID 7318624469611 are the defaults below (Files tab -> Advanced -> API).
 
 on:
+  push:
+    branches: [main]
+    paths: [release/DeliriumGate.zip]
   workflow_dispatch:
     inputs:
       version:
-        description: "Version shown on Nexus (e.g. 1.08)"
-        required: true
+        description: "Version shown on Nexus (empty: the VERSION file)"
+        required: false
+        default: ""
       zip:
         description: "Path of the zip in this repository"
         required: false
@@ -52,24 +57,40 @@ jobs:
     runs-on: ubuntu-24.04
     environment: nexus
     steps:
-      - name: Check settings
-        env:
-          HAS_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
-          FILE_ID: ${{ inputs.file_id }}
-          MOD_ID: ${{ inputs.mod_id }}
-        run: |
-          if [ "$HAS_KEY" != "true" ]; then echo "::error::Secret NEXUSMODS_API_KEY is missing in the nexus environment"; exit 1; fi
-          if [ -z "$FILE_ID" ]; then echo "::error::No File ID"; exit 1; fi
-          if [ -z "$MOD_ID" ]; then echo "::error::No Unique Mod ID"; exit 1; fi
-
       - name: Check out main
         uses: actions/checkout@v4
         with:
           ref: main
 
+      - name: Release settings
+        id: cfg
+        env:
+          IN_VERSION: ${{ inputs.version }}
+          IN_LOG: ${{ inputs.changelog }}
+          IN_ZIP: ${{ inputs.zip }}
+        run: |
+          v="$IN_VERSION"; [ -n "$v" ] || v="$(tr -d '\r\n ' < VERSION)"
+          [ -n "$v" ] || { echo "::error::no version (VERSION file empty)"; exit 1; }
+          log="$IN_LOG"; [ -n "$log" ] || { [ -f CHANGELOG.txt ] && log="$(tr -d '\r' < CHANGELOG.txt | sed '/^$/d' | paste -sd'|' - | sed 's/|/ | /g')"; }
+          zip="$IN_ZIP"; [ -n "$zip" ] || zip="release/DeliriumGate.zip"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          { echo "changelog<<CL_EOF"; printf '%s\n' "$log"; echo "CL_EOF"; } >> "$GITHUB_OUTPUT"
+          echo "Version $v, zip $zip"
+
+      - name: Check settings
+        env:
+          HAS_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
+          FILE_ID: ${{ inputs.file_id || '8260212' }}
+          MOD_ID: ${{ inputs.mod_id || '7318624469611' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then echo "::error::Secret NEXUSMODS_API_KEY is missing in the nexus environment"; exit 1; fi
+          if [ -z "$FILE_ID" ]; then echo "::error::No File ID"; exit 1; fi
+          if [ -z "$MOD_ID" ]; then echo "::error::No Unique Mod ID"; exit 1; fi
+
       - name: Check the zip
         env:
-          ZIP: ${{ inputs.zip }}
+          ZIP: ${{ steps.cfg.outputs.zip }}
         run: |
           if [ ! -f "$ZIP" ]; then echo "::error::$ZIP is not in the repository"; exit 1; fi
           unzip -l "$ZIP"
@@ -80,9 +101,9 @@ jobs:
 
       - name: Format changelog
         id: log
-        if: ${{ inputs.changelog != '' }}
+        if: ${{ steps.cfg.outputs.changelog != '' }}
         env:
-          TEXT: ${{ inputs.changelog }}
+          TEXT: ${{ steps.cfg.outputs.changelog }}
         run: |
           {
             echo "text<<CHANGELOG_EOF"
@@ -94,8 +115,8 @@ jobs:
       - name: File description
         id: desc
         env:
-          TEXT: ${{ inputs.description || inputs.changelog }}
-          VERSION: ${{ inputs.version }}
+          TEXT: ${{ inputs.description || steps.cfg.outputs.changelog }}
+          VERSION: ${{ steps.cfg.outputs.version }}
         run: |
           d="$(printf '%s' "$TEXT" | sed 's/ | /; /g')"
           case "$d" in [Vv]ersion*) ;; *) d="Version $VERSION: $d" ;; esac  # no "Version x: Version x:"
@@ -105,11 +126,11 @@ jobs:
       # The changelog is posted BEFORE the file: an entry added through the API only shows on the
       # Changelogs tab once Nexus rebuilds the page, and the upload is what makes it rebuild.
       - name: Post changelog
-        if: ${{ inputs.changelog != '' }}
+        if: ${{ steps.cfg.outputs.changelog != '' }}
         env:
           KEY: ${{ secrets.NEXUSMODS_API_KEY }}
-          MOD_ID: ${{ inputs.mod_id }}
-          VERSION: ${{ inputs.version }}
+          MOD_ID: ${{ inputs.mod_id || '7318624469611' }}
+          VERSION: ${{ steps.cfg.outputs.version }}
           TEXT: ${{ steps.log.outputs.text }}
         run: |
           body=$(jq -n --arg v "$VERSION" --arg c "$TEXT" '{version: $v, changelog: $c}')
@@ -124,13 +145,13 @@ jobs:
         uses: Nexus-Mods/upload-action@main
         with:
           api_key: ${{ secrets.NEXUSMODS_API_KEY }}
-          file_id: ${{ inputs.file_id }}
+          file_id: ${{ inputs.file_id || '8260212' }}
           filename: DeliriumGate.zip
-          display_name: ${{ inputs.display_name }}
+          display_name: ${{ inputs.display_name || 'DeliriumGate' }}
           description: ${{ steps.desc.outputs.text }}
-          version: ${{ inputs.version }}
-          mod_id: ${{ inputs.mod_id }}
+          version: ${{ steps.cfg.outputs.version }}
+          mod_id: ${{ inputs.mod_id || '7318624469611' }}
           category: main
-          allow_mod_manager_download: ${{ inputs.mod_manager }}
+          allow_mod_manager_download: ${{ inputs.mod_manager || 'true' }}
           primary_mod_manager_download: false
           update_mod_version: true
