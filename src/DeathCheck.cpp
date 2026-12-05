@@ -270,6 +270,17 @@ namespace DeathCheck
 			return;
 		}
 		const auto id = a_victim->GetFormID();
+		if (Core::KillsAtOnce()) {
+			// Delirium 2.4+: Skyrim's kill already ran inside Delirium's OnKill. Still alive means the game spared
+			// her (essential, a brawl opponent, a script): she must not be killed. (Uthgerd's brawl: the brawl
+			// ended, her quest alias stopped making her essential, and the 8 s finish then killed her.)
+			if (!a_victim->IsDead()) {
+				const char* name = a_victim->GetName();
+				logger::info("Stuck dying: {:08X} {} lived through the killing blow (essential, a brawl or a script spared her): left alone",
+					id, name ? name : "");
+			}
+			return;
+		}
 		const auto killer = a_killer ? a_killer->GetFormID() : 0;
 		const auto now = Clock::now();
 		std::scoped_lock lock(g_lock);

@@ -1,4 +1,3 @@
-Version 6
-Fix: twitching corpses now really settle. In a 40-NPC test fight version 5 settled 68 twitching corpses but only 24 stopped: a Maximum Carnage corpse carries two ragdolls (the game's and Carnage's own copy, about 31 bodies) whose parts keep pushing each other, so the whole body slid on at about 1 m/s between checks. Settled corpses now also get strong damping on their bodies (fSettleDamping, default 5; the game's ragdolls use 0.1), so they brake on every physics step and come to rest.
-Confirmed working in the same fight: a stuck NPC kill move flag was cleared after 10 s (that enemy could be hurt again), and every kill move victim died.
-New INI setting: [TwitchWatch] fSettleDamping (0 = speed 0 only, as in version 5).
+Version 7
+Fix: brawls end cleanly again on Skyrim Delirium 2.4 (Uthgerd killed after a brawl). Delirium 2.4 changed how deaths work: its killing blow now runs Skyrim's own kill at once and only plays the death on her feet, where 1.4.x held a killed NPC at 1 health. An NPC still alive after that was spared by the game (an essential NPC, a brawl opponent, a script). DeliriumGate's stuck-dying finish still treated her as stuck and, 8 s later, after the brawl had ended and she was no longer essential, killed her.
+On Delirium 2.4 such an NPC is now left alone and logged ("lived through the killing blow ... left alone"). bFinishStuckDying can stay on: on 1.4.x it works as before.

@@ -110,6 +110,7 @@ namespace Core
 		std::atomic<int>*           g_count = nullptr;
 		std::atomic<bool>           g_hooked{ false };
 		std::atomic<bool>           g_canRelease{ false };
+		std::atomic<bool>           g_killsAtOnce{ false };
 		std::mutex                  g_installLock;
 		bool                        g_mhReady = false;
 
@@ -441,6 +442,19 @@ namespace Core
 			a_when, reload ? "re" : "", Narrow(ModulePath(base)), base, nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage,
 			known ? std::string(known->name) + ", known build" : std::string("unknown build, searching by pattern"));
 
+		{
+			// how its deaths work: core API 8 (Delirium 2.4; source plugin/src/core/reactions/dying.cpp,
+			// Engine::DieOnFeet) kills at once inside OnKill and returns true even when the game kept her alive
+			// (essential, a brawl, a script); before, OnKill held her at 1 health until the death went through
+			auto get = reinterpret_cast<GetCoreApi_t>(GetProcAddress(reinterpret_cast<HMODULE>(base), "DeliriumCore_Get"));
+			const auto* api = get ? static_cast<const std::uint32_t*>(get()) : nullptr;
+			const auto  apiVersion = api ? *api : 0u;
+			g_killsAtOnce = apiVersion >= 8;
+			logger::info("  core API version {}: {}", apiVersion,
+				g_killsAtOnce ? "Delirium kills at once (NPCs it leaves alive were spared by the game: not finished)" :
+								"Delirium holds a killed NPC at 1 health until the death goes through (stuck-dying finish watches it)");
+		}
+
 		if (!g_mhReady) {
 			auto status = MH_Initialize();
 			if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) {
@@ -496,6 +510,11 @@ namespace Core
 	bool CanRelease()
 	{
 		return g_canRelease.load();
+	}
+
+	bool KillsAtOnce()
+	{
+		return g_killsAtOnce.load();
 	}
 
 	std::vector<std::uint32_t> ActiveHandles()
