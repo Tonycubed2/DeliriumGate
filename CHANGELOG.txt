@@ -1,3 +1,4 @@
-Version 7
-Fix: brawls end cleanly again on Skyrim Delirium 2.4 (Uthgerd killed after a brawl). Delirium 2.4 changed how deaths work: its killing blow now runs Skyrim's own kill at once and only plays the death on her feet, where 1.4.x held a killed NPC at 1 health. An NPC still alive after that was spared by the game (an essential NPC, a brawl opponent, a script). DeliriumGate's stuck-dying finish still treated her as stuck and, 8 s later, after the brawl had ended and she was no longer essential, killed her.
-On Delirium 2.4 such an NPC is now left alone and logged ("lived through the killing blow ... left alone"). bFinishStuckDying can stay on: on 1.4.x it works as before.
+Version 8
+Skyrim Delirium 2.5 support. Every gate works on 2.5, as on 1.4.x and 2.4: kill moves stay on, NPCs in kill moves, paired animations and OStim scenes are left alone, Carnage, Dismembering Framework and FEC deaths go to those mods, brawl opponents are left alive, and NPCs Delirium is already moving are handed back when another mod takes them.
+2.5 rebuilt how Delirium runs several NPCs at once (a lock per NPC, a new list of NPCs, and a new function for taking an NPC), so version 7 on 2.5 could not hand NPCs back and missed the kill move / paired animation gate. Version 8 uses 2.5's own new release path, the same steps Delirium's reset command takes. Addresses come from the debug-symbols file that ships with 2.5.
+Delirium 2.4 and 1.4.x work as before.

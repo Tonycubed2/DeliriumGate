@@ -44,7 +44,7 @@ namespace Core
 {
 	namespace
 	{
-		// Builds read from their own PDBs. Engine layout (lock, active list, Active::handle) is the same in both.
+		// Builds read from their own PDBs. Engine layout: see layout below (2.5 changed it).
 		struct KnownBuild
 		{
 			const char*   name;
@@ -58,6 +58,15 @@ namespace Core
 			// true: the host's deaths come through the core API's onKill entry, which has Engine::OnKill inlined, so a
 			// hook on Engine::OnKill never runs; the death hook goes on the API entry instead
 			bool onKillViaApi = false;
+			// 0: 1.4.x / 2.4: one std::mutex lock_ (+0x78) and a vector<unique_ptr<Active>> active_ (+0xC8), Active + 0 the
+			//    handle, release = Engine::Release(index), Activate = bool(Actor*, bool, bool).
+			// 1: 2.5: lock_ is a recursive_mutex (+0x78), the NPCs are an unordered_map<FormID, shared_ptr<Active>>
+			//    activeById_ (list head +0xD8) under a shared_mutex activeMapLock_ (+0xC8); each Active has its own
+			//    recursive_mutex at + 0 and its ActorHandle at +0x58; release = Engine::ReleaseActive(Active&, why) with
+			//    lock_ and the NPC's own lock held, found through Engine::FindActive (returns a shared_ptr);
+			//    Activate = shared_ptr<Active>(Actor*, unique_lock&, bool, bool, bool).
+			int           layout = 0;
+			std::uint32_t findActive = 0;
 		};
 		constexpr KnownBuild kKnownBuilds[] = {
 			{ "Skyrim Delirium 1.4.4", 0x6AE0403B, 0x2F8000, 0x0A4360, 0x0C4860, 0x0C8540, 0x0BB060, 0x00E060, 0x00BAB0, 0x0C8260, 0x2D00F4 },
@@ -76,15 +85,37 @@ namespace Core
 				// 2.4: the API's onKill (core+22A0) calls DieOnFeet (core+BEA20) itself; Engine::OnKill (core+BE9D0) is
 				// never called, so Carnage deaths were never yielded and Delirium killed Carnage NPCs itself
 				true },
+			// 2.5 (Nexus file 2026-12-05): addresses from its SkyrimDeliriumCore.pdb (?Eligible/?Activate/?TryTakeOver/
+			// ?OnKill/?NoKillMoves/?Get/?ReleaseActive/?FindActive@Engine@delirium, ?g_count@delirium). Checked in its code:
+			// ReleaseAll (core+F450) locks lock_ at +0x78, then each Active's mutex at Active + 0, and calls ReleaseActive
+			// (core+E4750); FindActive (core+EDA0) takes activeMapLock_ (+0xC8) shared, walks activeById_ (head +0xD8,
+			// node + 0x10 FormID, + 0x18 Active*, + 0x20 its control block) and reads Active + 0x58 (the handle).
+			// The API's onKill (core+2160) has OnKill inlined, as in 2.4 (Engine::OnKill is never called).
+			{ "Skyrim Delirium 2.5", 0x6B1456C8, 0x33F000, 0x0A9DE0, 0x0DF7A0, 0x0E4BC0, 0x0C1F50, 0x00E550, 0x00BC30, 0x0E4750, 0x313F54,
+				{ { { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x4C, 0x89, 0x44 },
+					{ 0x48, 0x8B, 0xC4, 0x55, 0x53, 0x56, 0x57, 0x41 },
+					{ 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48 },
+					{ 0x48, 0x85, 0xD2, 0x74, 0x3D, 0x44, 0x8B, 0x0D },
+					{ 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74 } } },
+				true, 1, 0x00EDA0 },
 		};
 
 		constexpr std::size_t   kOffLock = 0x78;
 		constexpr std::size_t   kOffActiveBegin = 0xC8;
 		constexpr std::size_t   kOffActiveEnd = 0xD0;
+		// layout 1 (2.5)
+		constexpr std::size_t kOffMapLock = 0xC8;    // std::shared_mutex activeMapLock_ (an SRWLOCK)
+		constexpr std::size_t kOffMapHead = 0xD8;    // activeById_'s list head node
+		constexpr std::size_t kOffNodeActive = 0x18;  // list node: shared_ptr<Active> (Active*, control block)
+		constexpr std::size_t kOffActiveHandle = 0x58;  // Active::actor
 
 		// ---- originals ----
 		using Eligible_t = bool (*)(void*, RE::Actor*, const char*, bool);
 		using Activate_t = bool (*)(void*, RE::Actor*, bool, bool);
+		// 2.5: returns std::shared_ptr<Active> through a hidden pointer (rdx); the unique_lock& comes after the actor
+		using Activate25_t = void* (*)(void*, void*, RE::Actor*, void*, bool, bool, bool);
+		using FindActive_t = void* (*)(void*, void*, RE::Actor*);
+		using ReleaseActive_t = void (*)(void*, void*, const char*);
 		using TryTakeOver_t = void (*)(void*, RE::Actor*, bool);
 		using OnKill_t = bool (*)(void*, RE::Actor*, RE::Actor*, float, bool, bool);
 		using NoKillMoves_t = void (*)(void*);
@@ -96,6 +127,9 @@ namespace Core
 
 		Eligible_t    g_eligible = nullptr;
 		Activate_t    g_activate = nullptr;
+		Activate25_t  g_activate25 = nullptr;
+		FindActive_t  g_findActive = nullptr;
+		int           g_layout = 0;
 		TryTakeOver_t g_tryTakeOver = nullptr;
 		OnKill_t      g_onKill = nullptr;
 		NoKillMoves_t g_noKillMoves = nullptr;
@@ -144,6 +178,39 @@ namespace Core
 				}
 			}
 			return g_activate(a_engine, a_actor, a_b1, a_b2);
+		}
+
+		// 2.5: an empty shared_ptr is Delirium's own "can't take her" (its callers check it)
+		void* HookActivate25(void* a_engine, void* a_ret, RE::Actor* a_actor, void* a_actorLock, bool a_takeover, bool a_death, bool a_canEvict)
+		{
+			Capture(a_engine);
+			if (Settings::enabled) {
+				if (const char* reason = Rules::StartReason(a_actor)) {
+					Rules::LogYield(a_actor, "take", reason);
+					auto* out = static_cast<void**>(a_ret);
+					out[0] = nullptr;
+					out[1] = nullptr;
+					return a_ret;
+				}
+			}
+			return g_activate25(a_engine, a_ret, a_actor, a_actorLock, a_takeover, a_death, a_canEvict);
+		}
+
+		// drop one reference of an MSVC shared_ptr control block (_Ref_count_base: vtable, _Uses + 8, _Weaks + 0xC;
+		// _Destroy, then _Delete_this): the same steps as the core's own shared_ptr destructor (core+17130 in 2.5)
+		void DropRef(void* a_ctrl)
+		{
+			if (!a_ctrl) {
+				return;
+			}
+			auto* ctrl = static_cast<std::byte*>(a_ctrl);
+			auto** vtable = *reinterpret_cast<void***>(ctrl);
+			if (_InterlockedDecrement(reinterpret_cast<volatile long*>(ctrl + 0x8)) == 0) {
+				reinterpret_cast<void (*)(void*)>(vtable[0])(a_ctrl);
+				if (_InterlockedDecrement(reinterpret_cast<volatile long*>(ctrl + 0xC)) == 0) {
+					reinterpret_cast<void (*)(void*)>(vtable[1])(a_ctrl);
+				}
+			}
 		}
 
 		void HookTryTakeOver(void* a_engine, RE::Actor* a_actor, bool a_dead)
@@ -428,6 +495,9 @@ namespace Core
 		g_engine = nullptr;
 		g_count = nullptr;
 		g_release = nullptr;
+		g_layout = 0;
+		g_findActive = nullptr;
+		g_activate25 = nullptr;
 		g_get = nullptr;
 
 		const auto*       nt = NtHeaders(base);
@@ -466,6 +536,10 @@ namespace Core
 
 		int  hooked = 0;
 		auto defs = HookDefs();
+		if (known && known->layout == 1) {
+			defs[1].detour = reinterpret_cast<void*>(&HookActivate25);
+			defs[1].original = reinterpret_cast<void**>(&g_activate25);
+		}
 		for (std::size_t i = 0; i < defs.size(); ++i) {
 			const auto& def = defs[i];
 			const bool  isOnKill = std::string_view(def.name) == "Engine::OnKill";
@@ -489,6 +563,8 @@ namespace Core
 				g_mtxUnlock = reinterpret_cast<Mtx_t>(GetProcAddress(msvcp, "_Mtx_unlock"));
 			}
 			g_release = reinterpret_cast<Release_t>(base + known->release);
+			g_layout = known->layout;
+			g_findActive = known->findActive ? reinterpret_cast<FindActive_t>(base + known->findActive) : nullptr;
 			g_get = reinterpret_cast<Get_t>(base + known->get);
 			g_count = reinterpret_cast<std::atomic<int>*>(base + known->count);
 			g_canRelease = g_mtxLock && g_mtxUnlock;
@@ -527,6 +603,19 @@ namespace Core
 		if (!engine) {
 			return handles;
 		}
+		if (g_layout == 1) {
+			auto* mapLock = reinterpret_cast<PSRWLOCK>(engine + kOffMapLock);
+			AcquireSRWLockShared(mapLock);
+			auto* head = *reinterpret_cast<std::byte**>(engine + kOffMapHead);
+			for (auto* node = head ? *reinterpret_cast<std::byte**>(head) : nullptr; node && node != head;
+				 node = *reinterpret_cast<std::byte**>(node)) {
+				if (auto* act = *reinterpret_cast<std::byte**>(node + kOffNodeActive)) {
+					handles.push_back(*reinterpret_cast<std::uint32_t*>(act + kOffActiveHandle));
+				}
+			}
+			ReleaseSRWLockShared(mapLock);
+			return handles;
+		}
 		g_mtxLock(engine + kOffLock);
 		auto** begin = *reinterpret_cast<std::byte***>(engine + kOffActiveBegin);
 		auto** end = *reinterpret_cast<std::byte***>(engine + kOffActiveEnd);
@@ -549,6 +638,29 @@ namespace Core
 			return false;
 		}
 		bool found = false;
+		if (g_layout == 1) {
+			// as Delirium's own "reset" command: lock_, FindActive, the NPC's lock, ReleaseActive (it drops her from
+			// activeById_ and sets g_count itself)
+			if (!g_findActive) {
+				return false;
+			}
+			const auto actor = RE::Actor::LookupByHandle(a_handle);
+			if (!actor) {
+				return false;
+			}
+			g_mtxLock(engine + kOffLock);
+			void* ref[2]{ nullptr, nullptr };  // shared_ptr<Active>: Active*, control block
+			g_findActive(engine, ref, actor.get());
+			if (ref[0]) {
+				g_mtxLock(ref[0]);
+				reinterpret_cast<ReleaseActive_t>(g_release)(engine, ref[0], a_reason);
+				g_mtxUnlock(ref[0]);
+				found = true;
+			}
+			DropRef(ref[1]);
+			g_mtxUnlock(engine + kOffLock);
+			return found;
+		}
 		g_mtxLock(engine + kOffLock);
 		auto** begin = *reinterpret_cast<std::byte***>(engine + kOffActiveBegin);
 		auto** end = *reinterpret_cast<std::byte***>(engine + kOffActiveEnd);
