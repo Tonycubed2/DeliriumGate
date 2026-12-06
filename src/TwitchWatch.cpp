@@ -1,4 +1,5 @@
 #include "TwitchWatch.h"
+#include "DeathCheck.h"
 #include "Core.h"
 #include "GameCalls.h"
 #include "Settings.h"
@@ -39,6 +40,7 @@ namespace TwitchWatch
 			int                          quiet = 0;
 			bool                         twitching = false;
 			bool                         reported = false;
+			bool                         outOfWorldTried = false;
 			std::uint32_t                seenTick = 0;
 		};
 
@@ -512,6 +514,11 @@ namespace TwitchWatch
 					if (c.twitching && Settings::enabled && Settings::settleCorpses && Seconds(a_now - c.deadSince) >= Settings::settleAfterSeconds &&
 						!actor->IsInKillMove() && !HeldByDelirium(actor)) {
 						const int n = Settle(actor);
+						if (n == 0 && !c.outOfWorldTried && actor->IsInRagdollState()) {
+							// no body of hers in the physics world: nothing to slow down, her animation moves her
+							c.outOfWorldTried = true;
+							DeathCheck::FixOutOfWorld(actor, "Twitch watch");
+						}
 						if (!c.settling && n > 0) {
 							c.settling = true;
 							logger::info("Twitch watch: {:08X} {} settled: speed of her {} bodies set to 0 and damping {:.1f} (repeated until she lies still)",

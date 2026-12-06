@@ -64,6 +64,88 @@ namespace DeathCheck
 			return a_actor->GetGraphVariableBool(kIsSynced, synced) && synced;
 		}
 
+		// Her ragdoll bodies (every behavior graph's ragdoll): how many, and how many are in a Havok world. A dead NPC
+		// is "in ragdoll" by her flags, but if none of her bodies is in the world they are still the keyframed bodies of
+		// a standing NPC: they follow her animation, and the animation keeps playing (legs walking on a cut-off half).
+		// Skyrim keeps a living NPC's ragdoll out of the world until she falls (Delirium 2.5, plugin/src/core/body/
+		// world.cpp, seen in 1.6.1170); seen 2026-12-06: J'darit FF000C6E, cut in two by Maximum Carnage 2.6 s after
+		// his death, all 39 bodies keyframed (motion 4) and outside the world, still walking 2 minutes later.
+		void RagdollBodies(RE::Actor* a_actor, int& a_total, int& a_inWorld)
+		{
+			a_total = 0;
+			a_inWorld = 0;
+			RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+			if (!a_actor->GetAnimationGraphManager(mgr) || !mgr) {
+				return;
+			}
+			RE::BSSpinLockGuard l(mgr->GetRuntimeData().updateLock);
+			for (auto& g : mgr->graphs) {
+				if (!g || !g->characterInstance.ragdollDriver || !g->characterInstance.ragdollDriver->ragdoll) {
+					continue;
+				}
+				for (auto* b : g->characterInstance.ragdollDriver->ragdoll->rigidBodies) {
+					if (b) {
+						++a_total;
+						a_inWorld += b->world ? 1 : 0;
+					}
+				}
+			}
+		}
+
+		// The game's own way in: the behavior graph's AddRagdollToWorld (BSIRagdollDriver slot 2), under the world's
+		// write lock, with the graph's physicsWorld set to her cell's world when it is missing (AddRagdollToWorld returns
+		// at once without it). The same steps Delirium 2.5 uses (world::Add).
+		bool PutRagdollInWorld(RE::Actor* a_actor)
+		{
+			auto* cell = a_actor->GetParentCell();
+			auto* world = cell ? cell->GetbhkWorld() : nullptr;
+			if (!world) {
+				return false;
+			}
+			bool                                             added = false;
+			RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+			if (!a_actor->GetAnimationGraphManager(mgr) || !mgr) {
+				return false;
+			}
+			RE::BSSpinLockGuard  l(mgr->GetRuntimeData().updateLock);
+			RE::BSWriteLockGuard wl(world->worldLock);
+			for (auto& g : mgr->graphs) {
+				if (!g || !g->characterInstance.ragdollDriver || !g->characterInstance.ragdollDriver->ragdoll) {
+					continue;
+				}
+				if (!g->physicsWorld) {
+					g->physicsWorld = world;
+				}
+				if (g->AddRagdollToWorld()) {
+					g->SetRagdollConstraintsFromBhkConstraints();
+					added = true;
+				}
+			}
+			return added;
+		}
+
+	}
+
+	bool FixOutOfWorld(RE::Actor* a_actor, const char* a_who)
+	{
+		int total = 0;
+		int inWorld = 0;
+		RagdollBodies(a_actor, total, inWorld);
+		if (total == 0 || inWorld > 0) {
+			return inWorld > 0;
+		}
+		const bool added = PutRagdollInWorld(a_actor);
+		auto*      holder = static_cast<RE::IAnimationGraphManagerHolder*>(a_actor);
+		const bool sent = holder->NotifyAnimationGraph("RagdollInstant");
+		RagdollBodies(a_actor, total, inWorld);
+		const char* name = a_actor->GetName();
+		logger::info("{}: {:08X} {} dead, in ragdoll but none of her {} bodies in the physics world (her animation still moves her): ragdoll {} the world, RagdollInstant {}; now {} of {} in the world",
+			a_who, a_actor->GetFormID(), name ? name : "", total, added ? "put back in" : "could NOT be put in", sent ? "sent" : "refused", inWorld, total);
+		return inWorld > 0;
+	}
+
+	namespace
+	{
 		// returns true when a later check is still wanted
 		bool Check(const Pending& a_entry)
 		{
@@ -74,11 +156,19 @@ namespace DeathCheck
 			if (!ReallyDead(actor) || actor->IsDisabled() || !actor->Get3D() || !actor->GetParentCell() || !actor->GetParentCell()->IsAttached()) {
 				return false;  // revived, gone, unloaded: nothing to fix
 			}
-			if (actor->IsInRagdollState()) {
-				return false;  // she dropped: all good
-			}
 			const char* name = actor->GetName();
 			const auto  age = Seconds(Clock::now() - a_entry.died);
+			if (actor->IsInRagdollState()) {
+				int total = 0;
+				int inWorld = 0;
+				RagdollBodies(actor, total, inWorld);
+				if (total == 0 || inWorld > 0) {
+					return false;  // she dropped: all good
+				}
+				// "in ragdoll" but no body in the world: her animation still moves her
+				FixOutOfWorld(actor, "death check");
+				return a_entry.stage == 1;  // look once more later
+			}
 			if (actor->IsInKillMove() || Synced(actor)) {
 				logger::info("Death check: {:08X} {} dead {:.1f} s, not in ragdoll, but still in a kill move / paired animation: waiting", a_entry.id, name ? name : "", age);
 				return a_entry.stage == 1;

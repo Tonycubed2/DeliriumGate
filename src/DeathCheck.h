@@ -25,4 +25,7 @@ namespace DeathCheck
 	bool FinishDeath(RE::Actor* a_victim, RE::Actor* a_killer);
 	// dying or dead (life state), not just "IsDead" (which is also true for a knocked-down NPC)
 	bool IsReallyDead(RE::Actor* a_actor);
+	// a dead NPC in ragdoll whose ragdoll bodies are all outside the physics world (so her animation still moves her):
+	// her ragdoll goes into the world and gets RagdollInstant. Logged with a_who. True when her bodies are in the world.
+	bool FixOutOfWorld(RE::Actor* a_actor, const char* a_who);
 }
