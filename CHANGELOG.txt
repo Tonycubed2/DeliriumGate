@@ -1,2 +1,5 @@
+Version 10
+Supports Skyrim Delirium 3.1 with every feature, including handing NPCs back to other mods. Delirium 3.1 ships no debug-symbols file, so its addresses were found by matching its code against 2.5; its layout and core API are unchanged from 2.5. Delirium 2.5, 2.4, 1.4.5 and 1.4.4 still work.
+
 Version 9
 Fix: corpses whose legs or body keep walking after death (seen on a bandit cut in half by Maximum Carnage with Delirium 2.5). The game counted him as ragdolled, but none of his ragdoll bodies were in the physics world, so they stayed the animation-driven bodies of a standing NPC and his walk and idle animations kept playing on the dead body. The death check and the twitch watch now spot this, put the corpse's ragdoll into the physics world with the game's own function (the same one Delirium uses), send RagdollInstant, and log the result.
