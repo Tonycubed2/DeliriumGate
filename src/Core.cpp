@@ -111,6 +111,20 @@ namespace Core
 					{ 0x48, 0x85, 0xD2, 0x74, 0x3D, 0x44, 0x8B, 0x0D },
 					{ 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74 } } },
 				true, 1, 0x00FB40 },
+			// 3.2 (Nexus file 2026-12-16): addresses from the SkyrimDeliriumCore.pdb it ships again (public symbols
+			// ?Eligible/?Activate/?TryTakeOver/?OnKill/?NoKillMoves/?Get/?ReleaseActive/?FindActive@Engine@delirium@@ and
+			// ?g_count@delirium@@). No 3.2 source was published (GitHub still at 3.1), so the layout was checked in the
+			// code: Activate, ReleaseActive, FindActive, ReleaseAll, Get, NoKillMoves and OnKill are instruction for
+			// instruction the same as 3.1 (every field offset included), and the core API is still version 8 with the
+			// same onKill wrapper (core+2320). Eligible and TryTakeOver gained one check: an NPC carrying another mod's
+			// "DeliriumIgnore" marker is skipped. Same layout as 2.5/3.1.
+			{ "Skyrim Delirium 3.2", 0x6B2213D9, 0x35D000, 0x0B9AF0, 0x0F0A60, 0x0F62E0, 0x0D2920, 0x00F0C0, 0x00C490, 0x0F5E70, 0x331414,
+				{ { { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x4C, 0x89, 0x44 },
+					{ 0x48, 0x8B, 0xC4, 0x55, 0x53, 0x56, 0x57, 0x41 },
+					{ 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48 },
+					{ 0x48, 0x85, 0xD2, 0x74, 0x3D, 0x44, 0x8B, 0x0D },
+					{ 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74 } } },
+				true, 1, 0x00FB40 },
 		};
 
 		constexpr std::size_t   kOffLock = 0x78;

@@ -8,7 +8,7 @@ License: GPL-3.0-or-later (see `LICENSE`). Third-party notices: `THIRD_PARTY_NOT
 
 ```
 Targets: Skyrim SE 1.5.97, AE 1.6.1170, 1.7.99 and 1.7.104 (Address Library, version independent).
-Requires: SKSE, Address Library for SKSE Plugins, Skyrim Delirium 3.1, 2.5, 2.4, 1.4.5 or 1.4.4 (Nexus 196333).
+Requires: SKSE, Address Library for SKSE Plugins, Skyrim Delirium 3.2, 3.1, 2.5, 2.4, 1.4.5 or 1.4.4 (Nexus 196333).
 Works with: Maximum Carnage (MaximumCarnage.esp), Dismembering Framework, Frozen Electrocuted
 Combustion (FEC.esp), VioLens and vanilla kill moves, OStim Standalone.
 
@@ -80,6 +80,9 @@ Install (its own MO2 mod, any priority):
   SKSE\Plugins\DeliriumGate.dll
   SKSE\Plugins\DeliriumGate.pdb
   SKSE\Plugins\DeliriumGate.ini
+
+11: Skyrim Delirium 3.2 is a known build, every gate and Release included (addresses from the PDB 3.2
+  ships; code checked against 3.1: same layout, same core API 8).
 
 10: Skyrim Delirium 3.1 is a known build, every gate and Release included. 3.1 ships no PDB: its
   addresses were found by matching its code against 2.5 (same layout, same core API 8).
