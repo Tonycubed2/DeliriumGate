@@ -1,5 +1,8 @@
 Version 11
-Supports Skyrim Delirium 3.2 with every feature, including handing NPCs back to other mods. Its addresses come from the debug-symbols file 3.2 ships; its layout and core API are unchanged from 3.1. Delirium 3.1, 2.5, 2.4, 1.4.5 and 1.4.4 still work.
+REQUIRED UPDATE FOR SKYRIM DELIRIUM 3.2. If you updated Delirium to 3.2, update DeliriumGate to 11 too.
+With DeliriumGate 10 or older, Delirium 3.2 can still take over NPCs that other mods are using (Maximum Carnage, ragdolls from other mods), and DeliriumGate cannot hand them back.
+Supports Skyrim Delirium 3.2 with every feature. Its addresses come from the debug-symbols file 3.2 ships; its layout and core API are unchanged from 3.1.
+Delirium 3.1, 2.5, 2.4, 1.4.5 and 1.4.4 still work.
 
 Version 10
 Supports Skyrim Delirium 3.1 with every feature, including handing NPCs back to other mods. Delirium 3.1 ships no debug-symbols file, so its addresses were found by matching its code against 2.5; its layout and core API are unchanged from 2.5. Delirium 2.5, 2.4, 1.4.5 and 1.4.4 still work.
