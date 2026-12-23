@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DeliriumGate VERSION 11.0.0 LANGUAGES CXX)
+project(DeliriumGate VERSION 15.0.0 LANGUAGES CXX)
 
 if("${PROJECT_SOURCE_DIR}" STREQUAL "${PROJECT_BINARY_DIR}")
 	message(FATAL_ERROR "in-source builds are not allowed")
@@ -34,6 +34,8 @@ add_library(${PROJECT_NAME} SHARED
 	src/DeathCheck.cpp
 	src/KillMoveWatch.cpp
 	src/TwitchWatch.cpp
+	src/FrostGate.cpp
+	src/LoadGuard.cpp
 	src/PCH.h
 	src/GameCalls.h
 	src/Settings.h
@@ -43,6 +45,8 @@ add_library(${PROJECT_NAME} SHARED
 	src/DeathCheck.h
 	src/KillMoveWatch.h
 	src/TwitchWatch.h
+	src/FrostGate.h
+	src/LoadGuard.h
 )
 
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_23)

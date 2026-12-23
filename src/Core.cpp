@@ -1,4 +1,5 @@
 #include "Core.h"
+#include "FrostGate.h"
 #include "DeathCheck.h"
 #include "Rules.h"
 #include "Settings.h"
@@ -189,6 +190,10 @@ namespace Core
 			if (Settings::enabled) {
 				if (const char* reason = Rules::StartReason(a_actor)) {
 					Rules::LogYield(a_actor, a_why ? a_why : "start", reason);
+					return false;
+				}
+				// 14: Engine::OnHit asks Eligible(actor, "frost spell") before every frost reaction (verified in 3.2)
+				if (FrostGate::Blocks(a_actor, a_why)) {
 					return false;
 				}
 			}

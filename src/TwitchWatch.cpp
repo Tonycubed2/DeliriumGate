@@ -6,7 +6,9 @@
 
 #include <Windows.h>
 
+#include <map>
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 namespace TwitchWatch
@@ -41,6 +43,10 @@ namespace TwitchWatch
 			bool                         twitching = false;
 			bool                         reported = false;
 			bool                         outOfWorldTried = false;
+			bool                         parked = false;        // 12: Carnage's spare skeleton is held still
+			bool                         secondDump = false;    // 12
+			bool                         stubborn = false;      // 13: still moving 5 s after settling: stronger brake
+			Clock::time_point            settledAt{};
 			std::uint32_t                seenTick = 0;
 		};
 
@@ -402,7 +408,7 @@ namespace TwitchWatch
 		// a Maximum Carnage corpse carries two ragdolls (the game's and Carnage's "X" copy, 31 bodies) whose
 		// parts keep pushing each other, so the whole body slid on at about 1 m/s. Her bodies now also get
 		// strong damping (fSettleDamping), which brakes them on every physics step, not only when we look.
-		int Settle(RE::Actor* a_actor)
+		int Settle(RE::Actor* a_actor, float a_damping)
 		{
 			std::vector<RE::NiAVObject*> nodes;
 			Walk(a_actor->Get3D(), nodes, 0);
@@ -430,13 +436,377 @@ namespace TwitchWatch
 				}
 				body->motion.linearVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
 				body->motion.angularVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
-				if (Settings::settleDamping > 0.0f) {
-					body->motion.motionState.linearDamping = Settings::settleDamping;
-					body->motion.motionState.angularDamping = Settings::settleDamping;
+				if (a_damping > 0.0f) {
+					body->motion.motionState.linearDamping = a_damping;
+					body->motion.motionState.angularDamping = a_damping;
 				}
 				++count;
 			}
 			return count;
+		}
+
+		RE::hkpRigidBody* BodyOf(RE::NiAVObject* a_node)
+		{
+			auto* col = a_node ? a_node->collisionObject.get() : nullptr;
+			auto* nicol = col ? col->AsBhkNiCollisionObject() : nullptr;
+			auto* bhk = nicol ? nicol->body.get() : nullptr;
+			auto* rigid = bhk ? skyrim_cast<RE::bhkRigidBody*>(bhk) : nullptr;
+			return rigid ? static_cast<RE::hkpRigidBody*>(rigid->referencedObject.get()) : nullptr;
+		}
+
+		std::uint32_t LayerOf(const RE::hkpRigidBody* a_body)
+		{
+			return a_body->collidable.broadPhaseHandle.collisionFilterInfo.filter & 0x7F;
+		}
+
+		// 12: what was changed on a parked spare skeleton, to put it back when Carnage needs it after all
+		struct SpareBody
+		{
+			RE::NiPointer<RE::NiAVObject> node;
+			std::uint32_t                 layer = 0;
+			std::int16_t                  gravity = 0;
+			RE::hkHalf                    linear{}, angular{};
+		};
+		std::unordered_map<RE::FormID, std::vector<SpareBody>> g_parked;
+
+		constexpr std::uint32_t kLayerNone = 15;     // non-collidable: where Carnage parks the spare bones
+		constexpr double        kParkSeconds = 1.5;  // leaves Carnage time to cut her on the killing blow
+
+		std::int16_t& GravityBits(RE::hkpRigidBody* a_body)
+		{
+			static_assert(sizeof(RE::hkHalf) == sizeof(std::int16_t));
+			return *reinterpret_cast<std::int16_t*>(&a_body->motion.gravityFactor);
+		}
+
+		// 12: Maximum Carnage gives every human corpse a second, hidden skeleton (the "X" bones under "bisection") for
+		// cutting her in half. When she dies it takes those bones out of collision, but its loop starts at 1 and
+		// misses the first, "NPC COMX [COM ]". So the spare skeleton hung from one bone that still hit the floor and the
+		// body, spinning inside her (seen: 8 to 18 rad/s on the two corpses that twitched 57 s and 35 s).
+		// While it is not in use, that bone is taken out of collision as well, and the whole spare skeleton is held
+		// still: speed 0, no gravity (with no collision at all it would fall for ever) and strong damping.
+		// In use = its spine is not on the parking layer: a real cut copies the real bones' layers to the spare ones.
+		// Then everything is put back.
+		void ParkSpareSkeleton(RE::Actor* a_actor, RE::NiAVObject* a_root, Corpse& a_c)
+		{
+			static const RE::BSFixedString kTop{ "bisection" }, kSpine{ "NPC SpineX [Spn0]" }, kHub{ "NPC COMX [COM ]" };
+			auto* top = a_root->GetObjectByName(kTop);
+			auto* spine = top ? BodyOf(top->GetObjectByName(kSpine)) : nullptr;
+			auto* hubNode = top ? top->GetObjectByName(kHub) : nullptr;
+			auto* hub = BodyOf(hubNode);
+			auto* cell = a_actor->GetParentCell();
+			auto* world = cell ? cell->GetbhkWorld() : nullptr;
+			if (!spine || !hub || !world) {
+				return;
+			}
+			const bool spare = LayerOf(spine) == kLayerNone;
+
+			if (spare && !a_c.parked) {
+				std::vector<RE::NiAVObject*> nodes;
+				Walk(top, nodes, 0);
+				auto& saved = g_parked[a_actor->GetFormID()];
+				saved.clear();
+				const auto hubLayer = LayerOf(hub);
+				for (auto* node : nodes) {
+					if (auto* body = BodyOf(node)) {
+						saved.push_back({ RE::NiPointer<RE::NiAVObject>(node), LayerOf(body), GravityBits(body), body->motion.motionState.linearDamping,
+							body->motion.motionState.angularDamping });
+					}
+				}
+				if (hubLayer != kLayerNone) {
+					hubNode->SetCollisionLayer(RE::COL_LAYER::kNonCollidable);  // takes the world lock itself
+				}
+				const float spin = Len3(hub->motion.angularVelocity);
+				{
+					RE::BSWriteLockGuard lock{ world->worldLock };
+					for (auto& s : saved) {
+						auto* body = BodyOf(s.node.get());
+						if (!body) {
+							continue;
+						}
+						body->motion.linearVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
+						body->motion.angularVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
+						GravityBits(body) = 0;
+						body->motion.motionState.linearDamping = 5.0f;
+						body->motion.motionState.angularDamping = 5.0f;
+					}
+				}
+				a_c.parked = true;
+				logger::info("Spare skeleton: {:08X} {}: Maximum Carnage's {} unused bones held still (first bone was on layer {}, now {}, spinning {:.1f} rad/s)",
+					a_actor->GetFormID(), Name(a_actor), saved.size(), hubLayer, LayerOf(hub), spin);
+			} else if (!spare && a_c.parked) {
+				a_c.parked = false;
+				const auto it = g_parked.find(a_actor->GetFormID());
+				if (it == g_parked.end()) {
+					return;
+				}
+				// layers: only the first bone, and only if the cut did not set it. The call goes down the tree, so the
+				// layers the cut gave the others are read first and set again afterwards (parents come before children)
+				if (LayerOf(hub) == kLayerNone) {
+					std::vector<std::pair<RE::NiAVObject*, std::uint32_t>> now;
+					std::uint32_t                                          hubWas = 32;
+					for (auto& s : it->second) {
+						auto* body = BodyOf(s.node.get());
+						if (s.node.get() == hubNode) {
+							hubWas = s.layer;
+						} else if (body) {
+							now.emplace_back(s.node.get(), LayerOf(body));
+						}
+					}
+					hubNode->SetCollisionLayer(static_cast<RE::COL_LAYER>(hubWas));
+					for (const auto& [node, layer] : now) {
+						auto* body = BodyOf(node);
+						if (body && LayerOf(body) != layer) {
+							node->SetCollisionLayer(static_cast<RE::COL_LAYER>(layer));
+						}
+					}
+				}
+				{
+					RE::BSWriteLockGuard lock{ world->worldLock };
+					for (auto& s : it->second) {
+						if (auto* body = BodyOf(s.node.get())) {
+							GravityBits(body) = s.gravity;
+							body->motion.motionState.linearDamping = s.linear;
+							body->motion.motionState.angularDamping = s.angular;
+						}
+					}
+				}
+				g_parked.erase(it);
+				logger::info("Spare skeleton: {:08X} {} was cut after all: bones given back to Maximum Carnage", a_actor->GetFormID(), Name(a_actor));
+			}
+		}
+
+		// ---------------------------------------------------------------------------------------------------------
+		// 13: what a twitching corpse is doing, read BEFORE Settle zeroes her speeds, and what is touching her
+		// ---------------------------------------------------------------------------------------------------------
+		constexpr float kGameUnitsPerHavok = 69.991251f;  // 1 / 0.0142875, the game's Havok world scale
+		constexpr float kFallenUnits = 500.0f;            // a body this far below her pelvis has left the world
+		constexpr float kFallenSpeed = 1.0f;              // m/s; slower (and already without gravity) = already stopped
+
+		float HkAt(const RE::hkVector4& a_v, int a_i)
+		{
+			alignas(16) float f[4];
+			_mm_store_ps(f, a_v.quad);
+			return f[a_i];
+		}
+
+		// Carnage's copy of the skeleton: "NPC COMX [COM ]", "NPC L ThighX [LThg]" ... (an X right before " [")
+		bool IsSpareBone(const char* a_name)
+		{
+			if (!a_name) {
+				return false;
+			}
+			const std::string_view n{ a_name };
+			const auto             br = n.find(" [");
+			return br != std::string_view::npos && br > 0 && n[br - 1] == 'X';
+		}
+
+		struct HerBody
+		{
+			RE::NiAVObject*   node;
+			RE::hkpRigidBody* body;
+		};
+
+		std::vector<HerBody> HerBodies(RE::Actor* a_actor)
+		{
+			std::vector<RE::NiAVObject*> nodes;
+			Walk(a_actor->Get3D(), nodes, 0);
+			std::vector<HerBody> out;
+			for (auto* node : nodes) {
+				if (auto* body = BodyOf(node)) {
+					out.push_back({ node, body });
+				}
+			}
+			return out;
+		}
+
+		RE::bhkWorld* WorldOf(RE::Actor* a_actor)
+		{
+			auto* cell = a_actor->GetParentCell();
+			return cell ? cell->GetbhkWorld() : nullptr;
+		}
+
+		std::string SpeedSummary(RE::Actor* a_actor)
+		{
+			auto  bodies = HerBodies(a_actor);
+			auto* world = WorldOf(a_actor);
+			if (!world || bodies.empty()) {
+				return "speeds: no Havok bodies";
+			}
+			RE::BSReadLockGuard lock{ world->worldLock };
+			float       maxLin = 0.0f, maxAng = 0.0f, sumReal = 0.0f, sumSpare = 0.0f;
+			std::string linName = "-", angName = "-";
+			int         real = 0, spare = 0, awake = 0;
+			for (auto& hb : bodies) {
+				auto* b = hb.body;
+				if (!b->world) {
+					continue;
+				}
+				const float lin = Len3(b->motion.linearVelocity);
+				const float ang = Len3(b->motion.angularVelocity);
+				const char* name = hb.node->name.c_str();
+				if (IsSpareBone(name)) {
+					sumSpare += lin;
+					++spare;
+				} else {
+					sumReal += lin;
+					++real;
+				}
+				if (b->simulationIsland && b->simulationIsland->activeMark) {
+					++awake;
+				}
+				if (lin > maxLin) {
+					maxLin = lin;
+					linName = name ? name : "?";
+				}
+				if (ang > maxAng) {
+					maxAng = ang;
+					angName = name ? name : "?";
+				}
+			}
+			return std::format(
+				"speeds before settling: fastest {} {:.2f} m/s, fastest spin {} {:.2f} rad/s; average real bones {:.2f} m/s ({} bodies), Carnage spare X bones {:.2f} m/s ({} bodies); {} awake",
+				linName, maxLin, angName, maxAng, real ? sumReal / real : 0.0f, real, spare ? sumSpare / spare : 0.0f, spare, awake);
+		}
+
+		std::string Classify(RE::hkpEntity* a_e)
+		{
+			if (!a_e) {
+				return "the world";
+			}
+			auto*              rb = static_cast<RE::hkpRigidBody*>(a_e);
+			const auto         layer = LayerOf(rb);
+			RE::TESObjectREFR* ref = nullptr;
+			if (!BodyOwner(rb, ref) || !ref) {
+				return std::format("an object with no reference (layer {})", layer);
+			}
+			auto*       base = ref->GetBaseObject();
+			const char* n = ref->GetName();
+			std::string what;
+			if (auto* actor = ref->As<RE::Actor>()) {
+				what = GameCalls::IsDead(actor) ? "another corpse" : (actor->IsPlayerRef() ? "the player" : "a living actor");
+			} else if (base && base->Is(RE::FormType::Weapon)) {
+				what = "a dropped weapon";
+			} else if (base && base->Is(RE::FormType::Armor)) {
+				what = "dropped armor";
+			} else if (layer == 1 || layer == 13) {
+				what = "static / ground";
+			} else {
+				what = std::format("an object (form type {})", base ? static_cast<int>(base->GetFormType()) : -1);
+			}
+			return std::format("{} {:08X} '{}' (layer {})", what, ref->GetFormID(), n ? n : "", layer);
+		}
+
+		// every Havok contact on her bodies (the contact manager's hkpSimpleContactConstraintData, type 11), grouped
+		std::string Touching(RE::Actor* a_actor)
+		{
+			auto  bodies = HerBodies(a_actor);
+			auto* world = WorldOf(a_actor);
+			if (!world || bodies.empty()) {
+				return "touching: no Havok bodies";
+			}
+			RE::BSReadLockGuard                                   lock{ world->worldLock };
+			std::unordered_map<const RE::hkpEntity*, std::string> mine;
+			for (auto& hb : bodies) {
+				mine.emplace(hb.body, hb.node->name.c_str());
+			}
+			std::map<std::string, int>                     counts;
+			std::set<const RE::hkpConstraintInstance*>     seen;
+			auto visit = [&](RE::hkpConstraintInstance* a_c) {
+				if (!a_c || !a_c->data || a_c->data->GetType() != 11 || !seen.insert(a_c).second) {
+					return;
+				}
+				auto*      e0 = a_c->entities[0];
+				auto*      e1 = a_c->entities[1];
+				const auto f0 = mine.find(e0);
+				const auto f1 = mine.find(e1);
+				if (f0 != mine.end() && f1 != mine.end()) {
+					const bool s0 = IsSpareBone(f0->second.c_str());
+					const bool s1 = IsSpareBone(f1->second.c_str());
+					counts[s0 != s1 ? "her Carnage spare X skeleton against her real one" :
+					                  (s0 ? "her spare X bones against each other" : "her own bones against each other")]++;
+					return;
+				}
+				counts[Classify(f0 != mine.end() ? e1 : e0)]++;
+			};
+			for (auto& hb : bodies) {
+				auto* b = hb.body;
+				for (std::uint16_t i = 0; i < SmallSize(b->constraintsMaster) && i < 64; ++i) {
+					visit(SmallAt(b->constraintsMaster, i).constraint);
+				}
+				for (std::int32_t i = 0; i < static_cast<std::int32_t>(b->constraintsSlave.size()) && i < 64; ++i) {
+					visit(b->constraintsSlave[i]);
+				}
+			}
+			if (counts.empty()) {
+				return "touching: nothing (no Havok contacts)";
+			}
+			std::string out = "touching:";
+			for (const auto& [what, n] : counts) {
+				out += std::format(" {} x{};", what, n);
+			}
+			return out;
+		}
+
+		// 13: a piece of her that fell out of the world (seen: a Carnage cut half falling at 46 m/s, on and on) is held
+		// where it is: speed 0, no gravity. Only bodies more than kFallenUnits below her own pelvis: a whole ragdoll
+		// (a corpse rolling down a hill, falling off a ledge) keeps every body close to the pelvis and is never touched.
+		void StopFallenPieces(RE::Actor* a_actor, RE::NiAVObject* a_root)
+		{
+			static const RE::BSFixedString kPelvis{ "NPC Pelvis [Pelv]" };
+			auto*                          pelvis = a_root->GetObjectByName(kPelvis);
+			auto*                          world = WorldOf(a_actor);
+			if (!pelvis || !world) {
+				return;
+			}
+			const float refZ = pelvis->world.translate.z;
+			auto        bodies = HerBodies(a_actor);
+			auto        fallen = [&](RE::hkpRigidBody* b) {
+				if (!b->world) {
+					return false;
+				}
+				const auto t = b->motion.type.get();
+				if (t == RE::hkpMotion::MotionType::kFixed || t == RE::hkpMotion::MotionType::kKeyframed) {
+					return false;
+				}
+				const float z = HkAt(b->motion.motionState.transform.translation, 2) * kGameUnitsPerHavok;
+				return refZ - z >= kFallenUnits && (Len3(b->motion.linearVelocity) >= kFallenSpeed || GravityBits(b) != 0);
+			};
+			bool any = false;
+			{
+				RE::BSReadLockGuard lock{ world->worldLock };
+				for (auto& hb : bodies) {
+					if (fallen(hb.body)) {
+						any = true;
+						break;
+					}
+				}
+			}
+			if (!any) {
+				return;
+			}
+			int         n = 0;
+			float       deepest = 0.0f, fastest = 0.0f;
+			std::string names;
+			{
+				RE::BSWriteLockGuard lock{ world->worldLock };
+				for (auto& hb : bodies) {
+					auto* b = hb.body;
+					if (!fallen(b)) {
+						continue;
+					}
+					deepest = (std::max)(deepest, refZ - HkAt(b->motion.motionState.transform.translation, 2) * kGameUnitsPerHavok);
+					fastest = (std::max)(fastest, Len3(b->motion.linearVelocity));
+					b->motion.linearVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
+					b->motion.angularVelocity = RE::hkVector4(0.0f, 0.0f, 0.0f, 0.0f);
+					GravityBits(b) = 0;
+					if (n < 6) {
+						names += std::format(" '{}'", hb.node->name.c_str());
+					}
+					++n;
+				}
+			}
+			logger::info("Twitch watch: {:08X} {}: {} bodies fell out of the world (up to {:.0f} units below her pelvis, falling at up to {:.1f} m/s):{}{} - held still, gravity off",
+				a_actor->GetFormID(), Name(a_actor), n, deepest, fastest, names, n > 6 ? " ..." : "");
 		}
 
 		void Report(RE::Actor* a_actor, Corpse& a_c, RE::PlayerCharacter* a_player, float a_dist, const Clock::time_point& a_now)
@@ -450,6 +820,8 @@ namespace TwitchWatch
 				HeldByDelirium(a_actor) ? 1 : 0, a_actor->Is3DLoaded() ? 1 : 0, GraphBools(a_actor));
 			logger::info("    {}", PlayerState(a_player));
 			LogBodies(a_actor);
+			logger::info("    {}", SpeedSummary(a_actor));
+			logger::info("    {}", Touching(a_actor));
 		}
 
 		void SampleCorpses(RE::PlayerCharacter* a_player, const Clock::time_point& a_now)
@@ -482,6 +854,13 @@ namespace TwitchWatch
 				}
 				c.seenTick = g_tick;
 
+				if (Settings::enabled && Settings::holdSpareSkeleton && Seconds(a_now - c.deadSince) >= kParkSeconds && !actor->IsInKillMove()) {
+					ParkSpareSkeleton(actor, root, c);
+				}
+				if (Settings::enabled && Settings::stopFallenPieces && Seconds(a_now - c.deadSince) >= kParkSeconds && !actor->IsInKillMove()) {
+					StopFallenPieces(actor, root);
+				}
+
 				float moved = 0.0f;
 				int   bones = 0;
 				for (std::size_t i = 0; i < kBones.size(); ++i) {
@@ -511,9 +890,30 @@ namespace TwitchWatch
 				}
 				if (moved >= kMoveUnits) {
 					c.quiet = 0;
+					// 13: read what she is doing BEFORE Settle zeroes her speeds (12 logged after, so always 0)
+					const bool dumpDue = c.settling && !c.secondDump && Seconds(a_now - c.settledAt) >= 5.0;
+					const bool lineDue = c.twitching && Seconds(a_now - c.lastLine) >= kRepeatSeconds;
+					if (dumpDue) {
+						c.secondDump = true;
+						logger::info("Twitch watch: {:08X} {} still moving 5 s after she was settled; her bodies now (read before this settle):",
+							actor->GetFormID(), Name(actor));
+						LogBodies(actor);
+						logger::info("    {}", SpeedSummary(actor));
+						logger::info("    {}", Touching(actor));
+					}
+					std::string pre;
+					if (lineDue) {
+						pre = SpeedSummary(actor) + "; " + Touching(actor);
+					}
 					if (c.twitching && Settings::enabled && Settings::settleCorpses && Seconds(a_now - c.deadSince) >= Settings::settleAfterSeconds &&
 						!actor->IsInKillMove() && !HeldByDelirium(actor)) {
-						const int n = Settle(actor);
+						// 13: settled 5 s ago and still moving: the stronger brake
+						if (c.settling && !c.stubborn && Settings::stubbornDamping > Settings::settleDamping && Seconds(a_now - c.settledAt) >= 5.0) {
+							c.stubborn = true;
+							logger::info("Twitch watch: {:08X} {} still moving 5 s after she was settled: damping raised to {:.1f}",
+								actor->GetFormID(), Name(actor), Settings::stubbornDamping);
+						}
+						const int n = Settle(actor, c.stubborn ? Settings::stubbornDamping : Settings::settleDamping);
 						if (n == 0 && !c.outOfWorldTried && actor->IsInRagdollState()) {
 							// no body of hers in the physics world: nothing to slow down, her animation moves her
 							c.outOfWorldTried = true;
@@ -521,6 +921,7 @@ namespace TwitchWatch
 						}
 						if (!c.settling && n > 0) {
 							c.settling = true;
+							c.settledAt = a_now;
 							logger::info("Twitch watch: {:08X} {} settled: speed of her {} bodies set to 0 and damping {:.1f} (repeated until she lies still)",
 								actor->GetFormID(), Name(actor), n, Settings::settleDamping);
 						}
@@ -537,18 +938,23 @@ namespace TwitchWatch
 						} else {
 							logger::info("Twitch watch: {:08X} {} moving again ({:.1f} units in {} s); {}",
 								actor->GetFormID(), Name(actor), moved, kSampleSeconds, PlayerState(a_player));
+							logger::info("    {}", SpeedSummary(actor));
+							logger::info("    {}", Touching(actor));
 						}
 					} else if (c.twitching && Seconds(a_now - c.lastLine) >= kRepeatSeconds) {
 						c.lastLine = a_now;
 						logger::info("Twitch watch: {:08X} {} still moving after {:.0f} s ({:.1f} units in {} s, {:.0f} units away); {}",
 							actor->GetFormID(), Name(actor), Seconds(a_now - c.twitchSince), moved, kSampleSeconds, dist, PlayerState(a_player));
+						if (!pre.empty()) {
+							logger::info("    {}", pre);
+						}
 					}
 				} else {
 					c.moving = 0;
 					if (c.twitching && ++c.quiet >= kQuietSamples) {
 						c.twitching = false;
-						logger::info("Twitch watch: {:08X} {} stopped after {:.0f} s; {}",
-							actor->GetFormID(), Name(actor), Seconds(a_now - c.twitchSince), PlayerState(a_player));
+						logger::info("Twitch watch: {:08X} {} stopped after {:.0f} s{}; {}",
+							actor->GetFormID(), Name(actor), Seconds(a_now - c.twitchSince), c.stubborn ? " (stronger brake was on)" : "", PlayerState(a_player));
 					}
 				}
 			}
@@ -559,6 +965,7 @@ namespace TwitchWatch
 					if (it->second.twitching) {
 						logger::info("Twitch watch: {:08X} out of range / unloaded while still moving", it->first);
 					}
+					g_parked.erase(it->first);
 					it = g_corpses.erase(it);
 				} else {
 					++it;

@@ -160,8 +160,12 @@ namespace Settings
 
 		Get(ini, "twitchwatch.benabled", twitchWatch);
 		Get(ini, "twitchwatch.bsettlecorpses", settleCorpses);
+		Get(ini, "twitchwatch.bholdspareskeleton", holdSpareSkeleton);
 		Get(ini, "twitchwatch.fsettleafterseconds", settleAfterSeconds, 3.0f, 120.0f);
 		Get(ini, "twitchwatch.fsettledamping", settleDamping, 0.0f, 50.0f);
+		Get(ini, "twitchwatch.fstubborndamping", stubbornDamping, 0.0f, 200.0f);
+		Get(ini, "twitchwatch.bstopfallenpieces", stopFallenPieces);
+		Get(ini, "frost.ffrostknockdowncooldown", frostKnockdownCooldown, 0.0f, 60.0f);
 
 		Get(ini, "pairedanimations.byield", pairedYield);
 
@@ -204,7 +208,8 @@ namespace Settings
 		logger::info("Settings: [KillMoves] bYield={} bProtectKillMoves={} bRestoreKillMoveGlobal={} bYieldPlayerKills={}", killMovesYield, protectKillMoves, restoreKillMoveGlobal, yieldPlayerKills);
 		logger::info("Settings: [KillMoves] bPlayerKillMoveWatch={} fPlayerStuckSeconds={} fPlayerControlsAfter={}", playerKillMoveWatch, playerKillMoveStuckSeconds, playerKillMoveControlsAfter);
 		logger::info("Settings: [KillMoves] bNpcKillMoveWatch={} fNpcStuckSeconds={} bHeadlessKill={} fHeadlessSeconds={}", npcKillMoveWatch, npcKillMoveStuckSeconds, headlessKill, headlessSeconds);
-		logger::info("Settings: [TwitchWatch] bEnabled={} bSettleCorpses={} fSettleAfterSeconds={} fSettleDamping={}", twitchWatch, settleCorpses, settleAfterSeconds, settleDamping);
+		logger::info("Settings: [TwitchWatch] bEnabled={} bSettleCorpses={} fSettleAfterSeconds={} fSettleDamping={} bHoldSpareSkeleton={} fStubbornDamping={} bStopFallenPieces={}", twitchWatch, settleCorpses, settleAfterSeconds, settleDamping, holdSpareSkeleton, stubbornDamping, stopFallenPieces);
+		logger::info("Settings: [Frost] fFrostKnockdownCooldown={}", frostKnockdownCooldown);
 		logger::info("Settings: [PairedAnimations] bYield={}", pairedYield);
 		logger::info("Settings: [Carnage] sPlugin={} bYieldDeaths={} bReleaseCorpses={} bYieldAll={}", carnagePlugin, carnageYieldDeaths, carnageReleaseCorpses, carnageYieldAll);
 		logger::info("Settings: [Dismembering] sPlugin={} bYieldDeaths={} bCheckRaces={}", dfPlugin, dfYieldDeaths, dfCheckRaces);

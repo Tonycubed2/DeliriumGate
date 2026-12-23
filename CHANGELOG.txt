@@ -1,11 +1,11 @@
-Version 11
-REQUIRED UPDATE FOR SKYRIM DELIRIUM 3.2. If you updated Delirium to 3.2, update DeliriumGate to 11 too.
-With DeliriumGate 10 or older, Delirium 3.2 can still take over NPCs that other mods are using (Maximum Carnage, ragdolls from other mods), and DeliriumGate cannot hand them back.
-Supports Skyrim Delirium 3.2 with every feature. Its addresses come from the debug-symbols file 3.2 ships; its layout and core API are unchanged from 3.1.
-Delirium 3.1, 2.5, 2.4, 1.4.5 and 1.4.4 still work.
+Version 15
+Fix: a crash to desktop going through a door right after Delirium had an NPC (seen: Inigo, taken into a high fall by Delirium seconds before the player entered Hjerim in Windhelm; the game crashed in the physics step on his ragdoll's head-neck joint just after the loading screen opened). Delirium lets its NPCs go at a loading screen but leaves the ragdoll bodies it put in the physics world for a standing NPC. When a loading screen opens, DeliriumGate now takes those bodies out with the game's own function. Each NPC it does this for is logged.
 
-Version 10
-Supports Skyrim Delirium 3.1 with every feature, including handing NPCs back to other mods. Delirium 3.1 ships no debug-symbols file, so its addresses were found by matching its code against 2.5; its layout and core API are unchanged from 2.5. Delirium 2.5, 2.4, 1.4.5 and 1.4.4 still work.
+Version 14
+Fix: an NPC hit by a frost stream (Frostbite) was knocked down again every time she got up, shivering on the ground for up to a minute while alive - it looked like a twitching corpse. After frost knocks an NPC down, frost cannot knock her down again while she is down, nor for fFrostKnockdownCooldown seconds (default 6) after she is up. Other hits still play. Each skipped re-knockdown is logged.
 
-Version 9
-Fix: corpses whose legs or body keep walking after death (seen on a bandit cut in half by Maximum Carnage with Delirium 2.5). The game counted him as ragdolled, but none of his ragdoll bodies were in the physics world, so they stayed the animation-driven bodies of a standing NPC and his walk and idle animations kept playing on the dead body. The death check and the twitch watch now spot this, put the corpse's ragdoll into the physics world with the game's own function (the same one Delirium uses), send RagdollInstant, and log the result.
+Version 13
+Corpses that keep twitching: the log now reads their bodies' speeds before they are slowed down, and lists what is touching them (another corpse, a dropped weapon, a living actor walking through, the ground, or Maximum Carnage's spare skeleton against the real one). A corpse still moving 5 s after it was settled now gets a stronger brake (fStubbornDamping). A piece of a corpse that fell out of the world, such as a cut-off half that keeps falling, is held still (bStopFallenPieces).
+
+Version 12
+Fix: corpses that kept twitching for up to a minute with Maximum Carnage. Carnage hides a second skeleton in every human corpse for cutting it in half, and one of its bones kept colliding, so it could spin inside the body. While it is not used, that skeleton is now held still. New setting: bHoldSpareSkeleton in DeliriumGate.ini.

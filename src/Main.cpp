@@ -1,4 +1,4 @@
-// DeliriumGate 11
+// DeliriumGate 15
 // Built against CommonLibSSE-NG 6.7.0 for Skyrim AE 1.6.1170 and 1.7.99.
 //
 // Puts Skyrim Delirium (Nexus 196333) last in line. Delirium only plays its vanilla reactions
@@ -19,12 +19,13 @@
 
 #include "Core.h"
 #include "DeathCheck.h"
+#include "LoadGuard.h"
 #include "Rules.h"
 #include "Settings.h"
 #include "Watch.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 11, 0, 0, 0 },
+	.Version = REL::Version{ 15, 0, 0, 0 },
 	.Name = "DeliriumGate"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -53,6 +54,7 @@ namespace
 			Rules::OnDataLoaded();
 			Rules::RegisterHitSink();
 			DeathCheck::RegisterDeathSink();
+			LoadGuard::Register();
 			Watch::Start();
 			Core::CheckKillMoveSettings("data loaded");
 			if (!Core::Hooked()) {
@@ -78,7 +80,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	SKSE::Init(a_skse);
 	Rules::SetMainThread();
 
-	logger::info("DeliriumGate 11 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("DeliriumGate 15 loading; game runtime {}", REL::Module::get().version().string());
 
 	Settings::Load();
 	if (!Settings::enabled) {

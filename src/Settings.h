@@ -26,8 +26,14 @@ namespace Settings
 	// [TwitchWatch] corpses that never stop moving (logged), and why first person is blocked
 	inline bool  twitchWatch = true;
 	inline bool  settleCorpses = true;        // 5: a corpse still twitching is stopped (its bodies' speed set to 0) until it lies still
+	inline bool  holdSpareSkeleton = true;    // 12: Maximum Carnage's unused second skeleton in a corpse is held still
 	inline float settleAfterSeconds = 6.0f;   // dead at least this long
 	inline float settleDamping = 5.0f;        // 6: linear and angular damping put on her bodies (game ragdolls: 0.1 / 0.05)
+	inline float stubbornDamping = 30.0f;     // 13: a corpse still moving 5 s after she was settled gets this damping instead (0 = off)
+	inline bool  stopFallenPieces = true;     // 13: a piece of a corpse that fell out of the world is held where it is
+
+	// [Frost] 14: after frost knocked an NPC down, frost cannot knock her down again for this long once she is up (0 = off)
+	inline float frostKnockdownCooldown = 6.0f;
 
 	// [PairedAnimations]
 	inline bool pairedYield = true;  // NPC in a synced/paired animation (bIsSynced): Delirium stays out

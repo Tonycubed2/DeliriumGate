@@ -1,6 +1,7 @@
 #include "Watch.h"
 #include "Core.h"
 #include "DeathCheck.h"
+#include "FrostGate.h"
 #include "KillMoveWatch.h"
 #include "Rules.h"
 #include "Settings.h"
@@ -32,6 +33,9 @@ namespace Watch
 			}
 			if (Settings::enabled && Settings::twitchWatch) {
 				TwitchWatch::Tick();
+			}
+			if (Settings::enabled) {
+				FrostGate::Tick();
 			}
 
 			if (!Settings::enabled || !Settings::releaseHeld || !Core::CanRelease()) {
