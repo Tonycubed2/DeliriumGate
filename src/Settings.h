@@ -74,6 +74,10 @@ namespace Settings
 	inline bool  finishStuckDying = true;   // Delirium kept an NPC "dying on her feet" too long: finish her death
 	inline float stuckDyingSeconds = 8.0f;  // seconds after the killing blow (Delirium's own limit is 3 s)
 
+	// 16: an actor left in Skyrim's get-up knock state while already standing (GetUpFix.h)
+	inline bool  fixStuckGetUp = true;
+	inline float stuckGetUpSeconds = 6.0f;
+
 	// [Release]
 	inline bool          releaseHeld = true;   // an NPC Delirium already has is handed back when another mod takes her
 	inline std::uint32_t watchIntervalMs = 50; // how often that is checked (main thread)

@@ -200,6 +200,8 @@ namespace Settings
 		}
 		Get(ini, "deathcheck.bfinishstuckdying", finishStuckDying);
 		Get(ini, "deathcheck.fstuckdyingseconds", stuckDyingSeconds, 4.0f, 60.0f);
+		Get(ini, "deathcheck.bfixstuckgetup", fixStuckGetUp);
+		Get(ini, "deathcheck.fstuckgetupseconds", stuckGetUpSeconds, 4.0f, 60.0f);
 
 		Get(ini, "release.breleaseheld", releaseHeld);
 		Get(ini, "release.iwatchintervalms", watchIntervalMs, 10, 1000);
@@ -219,6 +221,7 @@ namespace Settings
 		logger::info("Settings: [OtherMods] sKeywords={} sEffectKeywords={}", Join(keywords), Join(effectKeywords));
 		logger::info("Settings: [OtherMods] sEffectPlugins={} sSourcePlugins={} fSourceBlockSeconds={}", Join(effectPlugins), Join(sourcePlugins), sourceBlockSeconds);
 		logger::info("Settings: [DeathCheck] bEnabled={} fFirstCheck={} fSecondCheck={} bFinishStuckDying={} fStuckDyingSeconds={}", deathCheckEnabled, deathCheckFirst, deathCheckSecond, finishStuckDying, stuckDyingSeconds);
+		logger::info("Settings: [DeathCheck] bFixStuckGetUp={} fStuckGetUpSeconds={}", fixStuckGetUp, stuckGetUpSeconds);
 		logger::info("Settings: [Release] bReleaseHeld={} iWatchIntervalMs={}", releaseHeld, watchIntervalMs);
 	}
 }

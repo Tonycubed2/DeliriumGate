@@ -25,7 +25,7 @@
 #include "Watch.h"
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 15, 0, 0, 0 },
+	.Version = REL::Version{ 16, 0, 0, 0 },
 	.Name = "DeliriumGate"sv,
 	.Author = "tonycubed2"sv,
 	.StructCompatibility = SKSE::StructCompatibility::Independent,
@@ -80,7 +80,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	SKSE::Init(a_skse);
 	Rules::SetMainThread();
 
-	logger::info("DeliriumGate 15 loading; game runtime {}", REL::Module::get().version().string());
+	logger::info("DeliriumGate 16 loading; game runtime {}", REL::Module::get().version().string());
 
 	Settings::Load();
 	if (!Settings::enabled) {

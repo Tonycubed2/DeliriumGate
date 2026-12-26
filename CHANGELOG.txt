@@ -1,3 +1,6 @@
+Version 16
+Fix: a follower (or any NPC) could stand frozen, weapon out, and never move again after Delirium took her over while she was getting up from a knockdown (seen: Herika, frost knockdown, then Delirium's own stagger and stand-up). Skyrim's own get-up never finished, so the game still had her "getting up" and would not let her walk. When an actor stands in that state for fStuckGetUpSeconds (default 6), out of ragdoll and not held by Delirium, DeliriumGate ends the get-up the way Skyrim's own code does and has her AI pick its package again. Each fix is logged. New settings: bFixStuckGetUp, fStuckGetUpSeconds.
+
 Version 15
 Fix: a crash to desktop going through a door right after Delirium had an NPC (seen: Inigo, taken into a high fall by Delirium seconds before the player entered Hjerim in Windhelm; the game crashed in the physics step on his ragdoll's head-neck joint just after the loading screen opened). Delirium lets its NPCs go at a loading screen but leaves the ragdoll bodies it put in the physics world for a standing NPC. When a loading screen opens, DeliriumGate now takes those bodies out with the game's own function. Each NPC it does this for is logged.
 

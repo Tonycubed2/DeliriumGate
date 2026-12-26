@@ -6,6 +6,7 @@
 #include "Rules.h"
 #include "Settings.h"
 #include "TwitchWatch.h"
+#include "GetUpFix.h"
 
 namespace Watch
 {
@@ -36,6 +37,9 @@ namespace Watch
 			}
 			if (Settings::enabled) {
 				FrostGate::Tick();
+			}
+			if (Settings::enabled) {
+				GetUpFix::Tick();
 			}
 
 			if (!Settings::enabled || !Settings::releaseHeld || !Core::CanRelease()) {
