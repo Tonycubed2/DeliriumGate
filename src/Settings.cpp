@@ -202,6 +202,20 @@ namespace Settings
 		Get(ini, "deathcheck.fstuckdyingseconds", stuckDyingSeconds, 4.0f, 60.0f);
 		Get(ini, "deathcheck.bfixstuckgetup", fixStuckGetUp);
 		Get(ini, "deathcheck.fstuckgetupseconds", stuckGetUpSeconds, 4.0f, 60.0f);
+		Get(ini, "deathcheck.bfixknockdown", fixKnockDown);
+		Get(ini, "deathcheck.fstuckknockplayerseconds", stuckKnockPlayerSeconds, 3.0f, 60.0f);
+		Get(ini, "deathcheck.fstuckknockseconds", stuckKnockSeconds, 3.0f, 60.0f);
+		Get(ini, "deathcheck.bfixlooseragdoll", fixLooseRagdoll);
+		Get(ini, "deathcheck.flooseragdollseconds", looseRagdollSeconds, 0.5f, 60.0f);
+		Get(ini, "deathcheck.flooseragdolldistance", looseRagdollDistance, 50.0f, 10000.0f);
+
+		Get(ini, "stretch.bkeepbodiesonher", keepBodiesOnHer);
+		Get(ini, "stretch.fleftbehinddistance", leftBehindDistance, 15.0f, 1000.0f);
+		Get(ini, "stretch.bclosetornjoints", closeTornJoints);
+		Get(ini, "stretch.ftornjointdistance", tornJointDistance, 8.0f, 1000.0f);
+		Get(ini, "stretch.ftornjointseconds", tornJointSeconds, 0.0f, 10.0f);
+		Get(ini, "stretch.bmeshwatch", meshWatch);
+		Get(ini, "stretch.fstretchedmeshdistance", stretchedMeshDistance, 100.0f, 100000.0f);
 
 		Get(ini, "release.breleaseheld", releaseHeld);
 		Get(ini, "release.iwatchintervalms", watchIntervalMs, 10, 1000);
@@ -221,7 +235,9 @@ namespace Settings
 		logger::info("Settings: [OtherMods] sKeywords={} sEffectKeywords={}", Join(keywords), Join(effectKeywords));
 		logger::info("Settings: [OtherMods] sEffectPlugins={} sSourcePlugins={} fSourceBlockSeconds={}", Join(effectPlugins), Join(sourcePlugins), sourceBlockSeconds);
 		logger::info("Settings: [DeathCheck] bEnabled={} fFirstCheck={} fSecondCheck={} bFinishStuckDying={} fStuckDyingSeconds={}", deathCheckEnabled, deathCheckFirst, deathCheckSecond, finishStuckDying, stuckDyingSeconds);
-		logger::info("Settings: [DeathCheck] bFixStuckGetUp={} fStuckGetUpSeconds={}", fixStuckGetUp, stuckGetUpSeconds);
+		logger::info("Settings: [DeathCheck] bFixStuckGetUp={} fStuckGetUpSeconds={} bFixLooseRagdoll={} fLooseRagdollSeconds={} fLooseRagdollDistance={}", fixStuckGetUp, stuckGetUpSeconds, fixLooseRagdoll, looseRagdollSeconds, looseRagdollDistance);
+		logger::info("Settings: [DeathCheck] bFixKnockDown={} fStuckKnockPlayerSeconds={} fStuckKnockSeconds={}", fixKnockDown, stuckKnockPlayerSeconds, stuckKnockSeconds);
+		logger::info("Settings: [Stretch] bKeepBodiesOnHer={} fLeftBehindDistance={} bCloseTornJoints={} fTornJointDistance={} fTornJointSeconds={} bMeshWatch={} fStretchedMeshDistance={}", keepBodiesOnHer, leftBehindDistance, closeTornJoints, tornJointDistance, tornJointSeconds, meshWatch, stretchedMeshDistance);
 		logger::info("Settings: [Release] bReleaseHeld={} iWatchIntervalMs={}", releaseHeld, watchIntervalMs);
 	}
 }

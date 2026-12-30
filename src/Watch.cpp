@@ -3,10 +3,13 @@
 #include "DeathCheck.h"
 #include "FrostGate.h"
 #include "KillMoveWatch.h"
+#include "KnockFix.h"
 #include "Rules.h"
 #include "Settings.h"
 #include "TwitchWatch.h"
 #include "GetUpFix.h"
+#include "MeshWatch.h"
+#include "StandBodies.h"
 
 namespace Watch
 {
@@ -39,7 +42,10 @@ namespace Watch
 				FrostGate::Tick();
 			}
 			if (Settings::enabled) {
+				KnockFix::Tick();
 				GetUpFix::Tick();
+				StandBodies::Tick();
+				MeshWatch::Tick();
 			}
 
 			if (!Settings::enabled || !Settings::releaseHeld || !Core::CanRelease()) {

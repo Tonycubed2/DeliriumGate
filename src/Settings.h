@@ -77,6 +77,23 @@ namespace Settings
 	// 16: an actor left in Skyrim's get-up knock state while already standing (GetUpFix.h)
 	inline bool  fixStuckGetUp = true;
 	inline float stuckGetUpSeconds = 6.0f;
+	// 20: a knock-down that never ends (KnockFix.h)
+	inline bool  fixKnockDown = true;
+	inline float stuckKnockPlayerSeconds = 4.0f;  // when Skyrim's own get-up cannot be restarted: end it after this long without change
+	inline float stuckKnockSeconds = 8.0f;        // the same for NPCs
+	// 17: a standing actor whose ragdoll bodies move by themselves and drag her drawn body away (GetUpFix.h)
+	inline bool  fixLooseRagdoll = true;
+	inline float looseRagdollSeconds = 1.5f;
+	inline float looseRagdollDistance = 100.0f;
+
+	// [Stretch] 18: StandBodies.h, MeshWatch.h
+	inline bool  keepBodiesOnHer = true;         // a standing NPC's ragdoll bodies in the physics world follow her animation, never the other way round
+	inline float leftBehindDistance = 40.0f;     // units: a body farther than this from its bone is put back at once
+	inline bool  closeTornJoints = true;         // ragdoll joints pulled apart are closed again
+	inline float tornJointDistance = 20.0f;      // units
+	inline float tornJointSeconds = 0.15f;
+	inline bool  meshWatch = true;               // log a mesh drawn with a bone far from the NPC (changes nothing)
+	inline float stretchedMeshDistance = 250.0f; // units from her COM
 
 	// [Release]
 	inline bool          releaseHeld = true;   // an NPC Delirium already has is handed back when another mod takes her

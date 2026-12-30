@@ -3,6 +3,7 @@
 #include "DeathCheck.h"
 #include "Rules.h"
 #include "Settings.h"
+#include "StandBodies.h"
 
 #include <Windows.h>
 #include <Psapi.h>
@@ -209,6 +210,7 @@ namespace Core
 					return false;
 				}
 			}
+			StandBodies::Taken(a_actor);
 			return g_activate(a_engine, a_actor, a_b1, a_b2);
 		}
 
@@ -225,6 +227,7 @@ namespace Core
 					return a_ret;
 				}
 			}
+			StandBodies::Taken(a_actor);
 			return g_activate25(a_engine, a_ret, a_actor, a_actorLock, a_takeover, a_death, a_canEvict);
 		}
 

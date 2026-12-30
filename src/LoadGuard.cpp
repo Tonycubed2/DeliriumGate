@@ -1,4 +1,6 @@
 #include "LoadGuard.h"
+#include "KnockFix.h"
+#include "StandBodies.h"
 
 namespace LoadGuard
 {
@@ -88,6 +90,8 @@ namespace LoadGuard
 			RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
 			{
 				if (a_event && a_event->opening && a_event->menuName == RE::LoadingMenu::MENU_NAME) {
+					StandBodies::Clear();
+					KnockFix::Clear();
 					Sweep();
 				}
 				return RE::BSEventNotifyControl::kContinue;

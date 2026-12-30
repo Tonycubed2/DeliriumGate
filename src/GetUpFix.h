@@ -6,11 +6,29 @@
 // minute later her knock state was still 6 (kGetUp), not ragdolled, on the ground, and she did not move at all
 // (an actor's AI does not move her while she is knocked/getting up).
 //
-// Skyrim ends a knock state by clearing those 3 bits of ActorState1 (Actor +0xC8, bits 25-27, mask 0x0E000000):
-// SkyrimSE.exe 1.6.1170 does "and dword ptr [actor+0xC8], 0xF1FFFFFF" itself at 0x140711204 and 0x1407116D0.
-// The repair does the same for an actor that has been in kGetUp, standing, out of ragdoll and not held by
-// Delirium, for fStuckGetUpSeconds (a real get-up animation takes 2-3 s), then has her AI pick its package again.
+// 17: the repair now ends the get-up the whole way Skyrim does, not only its knock state. SkyrimSE.exe 1.6.1170's
+// own end of a get-up (Address Library 39897) first takes the actor's ragdoll out of the physics world (every
+// behavior graph's RemoveRagdollFromWorld, BSIRagdollDriver slot 3) and, when one was taken out, sets her 3D's
+// collision layer back to biped (NiAVObject::SetCollisionLayer, 77998, layer 8) and her skeleton's bodies back to
+// keyframed (NiAVObject::SetMotionType, 77866, type 4, recursive, not forced, activate); when none was in the world it
+// calls NiAVObject::UpdateRigidConstraints(false, 1, 1) (78103) and every graph's SetRagdollConstraintsFromBhkConstraints
+// (slot 7, through 38090). Only then does it clear the knock state bits ("and dword ptr [actor+0xC8], 0xF1FFFFFF" at
+// 0x1407116D0). Version 16 cleared the bits only: her ragdoll bodies stayed in the world, dynamic, on the dead-biped
+// layer (32), so they simulated on their own while her AI walked her on, and her drawn body followed them
+// (2026-12-29: Willow dragged along the ground and thrown into the sky after 00:17:12, Inigo drawn 5 m above his real
+// place after 00:17:49, Herika drawn 145 m above hers after 00:16:47 and 00:17:57; the corpses near them were logged
+// touching "a living actor ... (layer 32) x18" afterwards).
+//
+// 17 also repairs an actor already in that state (loose ragdoll): alive, knock state normal, not ragdolled, not held
+// by Delirium, not riding, sitting or in a paired animation, with skeleton bodies in the physics world that move by
+// themselves and her drawn COM bone fLooseRagdollDistance or more from where it belongs, for fLooseRagdollSeconds:
+// the same end of a get-up for the body (ragdoll out of the world, biped layer, keyframed).
 namespace GetUpFix
 {
 	void Tick();  // main thread, from the watch
+
+	// for KnockFix (20), main thread
+	bool        EndBody(RE::Actor* a_actor);      // ragdoll out of the physics world, body back on its animation
+	std::string BodyText(RE::Actor* a_actor);     // bodies, speed, place, for the log
+	float       FastestBody(RE::Actor* a_actor);  // m/s, of the bodies in the physics world
 }
