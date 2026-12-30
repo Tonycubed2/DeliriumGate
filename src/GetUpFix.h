@@ -23,6 +23,11 @@
 // by Delirium, not riding, sitting or in a paired animation, with skeleton bodies in the physics world that move by
 // themselves and her drawn COM bone fLooseRagdollDistance or more from where it belongs, for fLooseRagdollSeconds:
 // the same end of a get-up for the body (ragdoll out of the world, biped layer, keyframed).
+//
+// 21: that repair was counted as done without a look at the result (2026-12-30 01:30:43 to 01:30:54: Stalleo "repaired" 7
+// times, drawn 335 to 371 units off each time). Now a skeleton Skyrim is not redrawing (out of sight) is told apart and left
+// alone, and a repair that does not hold is followed by another one: her bodies brought to her, then a complete reset
+// (KnockFix), then nothing for a minute.
 namespace GetUpFix
 {
 	void Tick();  // main thread, from the watch
@@ -30,5 +35,6 @@ namespace GetUpFix
 	// for KnockFix (20), main thread
 	bool        EndBody(RE::Actor* a_actor);      // ragdoll out of the physics world, body back on its animation
 	std::string BodyText(RE::Actor* a_actor);     // bodies, speed, place, for the log
+	float       ComOff(RE::Actor* a_actor);       // game units: her drawn COM bone from where it belongs; -1 without one
 	float       FastestBody(RE::Actor* a_actor);  // m/s, of the bodies in the physics world
 }

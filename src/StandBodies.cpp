@@ -195,6 +195,30 @@ namespace StandBodies
 		using Passive_t = void (*)(RE::hkbRagdollDriver*, float, const void*, void*);
 		Passive_t g_passive = nullptr;
 
+		// 21, for the log: which of Skyrim's two ragdoll updates ran last for a driver. A standing NPC with controls in her
+		// behavior's output (Precision adds them after a hit) goes through the other one (58291), and 19's way does not apply.
+		struct Drive
+		{
+			Clock::time_point passive{}, driven{};
+			bool              powered = false, rigid = false, bystander = false;
+		};
+		std::unordered_map<RE::hkbRagdollDriver*, Drive> g_drive;  // g_lock
+
+		using Driven_t = void (*)(RE::hkbRagdollDriver*, float, const void*, void*);
+		Driven_t g_drivenUpdate = nullptr;
+
+		void HookDriven(RE::hkbRagdollDriver* a_driver, float a_dt, const void* a_context, void* a_output)
+		{
+			g_drivenUpdate(a_driver, a_dt, a_context, a_output);
+			if (a_driver && a_dt > 0.0f) {
+				std::scoped_lock l(g_lock);
+				auto&            d = g_drive[a_driver];
+				d.driven = Clock::now();
+				d.powered = At<bool>(a_driver, kPowered);
+				d.rigid = At<bool>(a_driver, kPowered + 1);
+			}
+		}
+
 		// a standing NPC nobody drives: not one Delirium has, not one knocked down (a tumble stays Skyrim's)
 		bool Bystander(RE::hkbRagdollDriver* a_driver)
 		{
@@ -218,7 +242,14 @@ namespace StandBodies
 
 		void HookPassive(RE::hkbRagdollDriver* a_driver, float a_dt, const void* a_context, void* a_output)
 		{
-			if (!a_driver || !a_output || a_dt <= 0.0f || !Bystander(a_driver)) {
+			const bool bystander = a_driver && a_output && a_dt > 0.0f && Bystander(a_driver);
+			if (a_driver && a_dt > 0.0f) {
+				std::scoped_lock l(g_lock);
+				auto&            d = g_drive[a_driver];
+				d.passive = Clock::now();
+				d.bystander = bystander;
+			}
+			if (!bystander) {
 				g_passive(a_driver, a_dt, a_context, a_output);
 				return;
 			}
@@ -523,7 +554,72 @@ namespace StandBodies
 			return;
 		}
 		g_hooked = true;
+		{
+			// log only: the other ragdoll update (AE 58291)
+			const auto driven = REL::Relocation<std::uintptr_t>{ RELOCATION_ID(0, 58291) }.address();
+			constexpr std::array<std::uint8_t, 13> kHead{ 0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x41 };
+			if (std::memcmp(reinterpret_cast<const void*>(driven), kHead.data(), kHead.size()) == 0 &&
+				MH_CreateHook(reinterpret_cast<void*>(driven), reinterpret_cast<void*>(&HookDriven), reinterpret_cast<void**>(&g_drivenUpdate)) == MH_OK) {
+				MH_EnableHook(reinterpret_cast<void*>(driven));
+			}
+		}
 		logger::info("Bodies on her animation: on (Skyrim's passive ragdoll update hooked at +{:X})", target - REL::Module::get().base());
+	}
+
+	// her ragdoll's bodies moved by a_by (game units), each turned as it was, at rest
+	bool MoveBodies(RE::Actor* a_actor, const RE::NiPoint3& a_by)
+	{
+		auto*                                            cell = a_actor->GetParentCell();
+		auto*                                            world = cell ? cell->GetbhkWorld() : nullptr;
+		RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+		if (!world || !a_actor->GetAnimationGraphManager(mgr) || !mgr) {
+			return false;
+		}
+		const V3 by = Scl({ a_by.x, a_by.y, a_by.z }, 1.0f / RE::bhkWorld::GetWorldScaleInverse());
+		if (!Finite(by)) {
+			return false;
+		}
+		bool                moved = false;
+		RE::BSSpinLockGuard gl(mgr->GetRuntimeData().updateLock);
+		for (auto& g : mgr->graphs) {
+			auto* driver = g ? g->characterInstance.ragdollDriver.get() : nullptr;
+			auto* ragdoll = driver ? driver->ragdoll : nullptr;
+			if (!ragdoll) {
+				continue;
+			}
+			RE::BSWriteLockGuard wl(world->worldLock);
+			for (auto* b : ragdoll->rigidBodies) {
+				if (b && b->world) {
+					const V3 to = Add(BodyPos(b), by);
+					if (Finite(to)) {
+						PutBody(b, to, BodyRot(b), {});
+						moved = true;
+					}
+				}
+			}
+		}
+		return moved;
+	}
+
+	std::string Driven(RE::Actor* a_actor)
+	{
+		RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+		if (!g_hooked || !a_actor->GetAnimationGraphManager(mgr) || !mgr) {
+			return "ragdoll updates not watched";
+		}
+		std::string      out;
+		const auto       now = Clock::now();
+		const auto       ago = [&](Clock::time_point a_at) { return a_at == Clock::time_point{} ? std::string("never") : std::format("{:.2f} s ago", std::chrono::duration<double>(now - a_at).count()); };
+		RE::BSSpinLockGuard gl(mgr->GetRuntimeData().updateLock);
+		std::scoped_lock l(g_lock);
+		for (auto& g : mgr->graphs) {
+			auto* driver = g ? g->characterInstance.ragdollDriver.get() : nullptr;
+			if (const auto it = driver ? g_drive.find(driver) : g_drive.end(); it != g_drive.end()) {
+				out += std::format("{}passive ragdoll update {} (taken as a bystander {}), driven one {} (powered {}, rigid {})", out.empty() ? "" : "; ", ago(it->second.passive), it->second.bystander,
+					ago(it->second.driven), it->second.powered, it->second.rigid);
+			}
+		}
+		return out.empty() ? "no ragdoll update seen" : out;
 	}
 
 	void Tick()
@@ -542,6 +638,7 @@ namespace StandBodies
 			std::scoped_lock l(g_lock);
 			g_held = heldList;
 			met.swap(g_met);
+			std::erase_if(g_drive, [&](const auto& a_kv) { return now - std::max(a_kv.second.passive, a_kv.second.driven) > std::chrono::seconds(30); });
 		}
 		for (auto& h : lists->highActorHandles) {
 			const auto actor = h.get();
@@ -572,6 +669,7 @@ namespace StandBodies
 		{
 			std::scoped_lock l(g_lock);
 			g_met.clear();
+			g_drive.clear();
 		}
 		g_seen.clear();
 	}

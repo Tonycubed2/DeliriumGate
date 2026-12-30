@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DeliriumGate VERSION 20.0.0 LANGUAGES CXX)
+# the version number: the VERSION file, nowhere else
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" DG_VERSION LIMIT_COUNT 1)
+string(STRIP "${DG_VERSION}" DG_VERSION)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+project(DeliriumGate VERSION ${DG_VERSION}.0.0 LANGUAGES CXX)
 
 if("${PROJECT_SOURCE_DIR}" STREQUAL "${PROJECT_BINARY_DIR}")
 	message(FATAL_ERROR "in-source builds are not allowed")
@@ -69,6 +73,7 @@ target_compile_definitions(${PROJECT_NAME}
 		_UNICODE
 		NOMINMAX
 		WIN32_LEAN_AND_MEAN
+		DG_VERSION=${DG_VERSION}
 )
 
 target_compile_options(${PROJECT_NAME}

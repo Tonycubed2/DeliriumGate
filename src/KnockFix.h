@@ -18,10 +18,18 @@
 //     get-up had already been asked for (5), the knock state goes back to 1 so that Skyrim asks again;
 //   - in FullyRagdoll and state 5 without a "GetUpStart": "GetUpBegin" again, later "GetUpStart";
 //   - state 6 with the behavior already back on its feet, or nothing of this helped: Skyrim's own end (39897).
+// 21: the behavior's state is read from the graph's active nodes (20 read the shared template and always got "unknown", so
+// its first two repairs never ran), and a repair counts only when it is checked afterwards: knock state normal, not
+// ragdolled, the behavior out of its ragdoll and get-up states, the player's body drawn at its place. If not, the actor goes
+// through a genuine knock-down with force 0 (Skyrim's own function, what PushActorAway ends in) and so through the whole
+// get-up; at most 3 times, then "FAILED" in the log and left alone for a minute. An actor already left like that (a save
+// made while stuck) is found by her behavior sitting in a ragdoll state while Skyrim has her standing.
 // Every case is logged, with who called Skyrim's knock-down (module and address) and the last hits.
 namespace KnockFix
 {
 	void Install();  // data loaded: knock-down hook (log only) and the player's hits
 	void Tick();     // main thread, from the watch
+	void Reset(RE::Actor* a_actor, const std::string& a_why);  // main thread: a complete reset (GetUpFix, when its own repairs did not hold)
+	void Verify(RE::Actor* a_actor, const std::string& a_why);  // main thread: check her in a second, reset her if she is not all right
 	void Clear();    // a loading screen opens
 }

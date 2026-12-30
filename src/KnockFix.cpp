@@ -36,20 +36,44 @@ namespace KnockFix
 			bool Ragdoll() const { return state == kAnimateToRagdoll || state == kFullyRagdoll || state == kGetUpFromRagdoll; }
 		};
 
-		RE::hkbStateMachine* MasterMachine(RE::hkReferencedObject* a_obj)
+		// 21: the state machine that runs is a clone made for this one character. The graph's rootGenerator and
+		// rootGeneratorClone are the shared template, which is never active: 20 looked there and always read "unknown".
+		// The clone is in the graph's list of active nodes. Raw reads under SEH: a graph may be rebuilt meanwhile.
+		bool ReadMaster(RE::hkbBehaviorGraph* a_graph, std::uintptr_t a_vtbl, int* a_state, int* a_previous)
 		{
-			// the vtable first: a creature's behavior may start with another kind of node
-			static const REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_hkbStateMachine[0] };
-			if (!a_obj || *reinterpret_cast<const std::uintptr_t*>(a_obj) != vtbl.address()) {
-				return nullptr;
+			__try {
+				if (!a_graph || !a_graph->isActive || !a_graph->activeNodes) {
+					return false;
+				}
+				auto&     nodes = *a_graph->activeNodes;
+				const int size = nodes.size();
+				for (int i = 0; i < size && i < 1024; ++i) {
+					auto& info = nodes[i];
+					for (auto* node : { info.nodeClone, info.nodeTemplate }) {
+						if (!node || *reinterpret_cast<const std::uintptr_t*>(node) != a_vtbl) {
+							continue;
+						}
+						auto*       machine = reinterpret_cast<RE::hkbStateMachine*>(node);
+						const char* name = machine->name.c_str();
+						if (!name || !*name) {
+							name = info.nodeTemplate ? info.nodeTemplate->name.c_str() : nullptr;
+						}
+						if (machine->isActive && name && std::strcmp(name, "Master_Behavior") == 0) {
+							*a_state = machine->currentStateID;
+							*a_previous = machine->previousStateID;
+							return true;
+						}
+					}
+				}
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
 			}
-			auto*       machine = reinterpret_cast<RE::hkbStateMachine*>(a_obj);
-			const char* name = machine->name.c_str();
-			return machine->isActive && name && std::strcmp(name, "Master_Behavior") == 0 ? machine : nullptr;
+			return false;
 		}
 
 		Master Read(RE::Actor* a_actor)
 		{
+			// the vtable: a creature's behavior may have other kinds of nodes with that name
+			static const REL::Relocation<std::uintptr_t>     vtbl{ RE::VTABLE_hkbStateMachine[0] };
 			Master                                           out;
 			RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
 			if (!a_actor->GetAnimationGraphManager(mgr) || !mgr) {
@@ -64,14 +88,8 @@ namespace KnockFix
 				if (project && _strnicmp(project, "FirstPerson", 11) == 0) {
 					continue;  // the player's first-person arms have the same behavior, but never ragdoll
 				}
-				auto* machine = MasterMachine(g->behaviorGraph->rootGeneratorClone.get());
-				if (!machine) {
-					machine = MasterMachine(g->behaviorGraph->rootGenerator.get());
-				}
-				if (machine) {
+				if (ReadMaster(g->behaviorGraph, vtbl.address(), &out.state, &out.previous)) {
 					out.known = true;
-					out.state = machine->currentStateID;
-					out.previous = machine->previousStateID;
 					return out;
 				}
 			}
@@ -138,6 +156,7 @@ namespace KnockFix
 
 		using Knock_t = void (*)(void*, RE::Actor*, const RE::NiPoint3*, float);
 		Knock_t g_knock = nullptr;
+		thread_local bool g_ownReset = false;
 
 		void HookKnock(void* a_process, RE::Actor* a_actor, const RE::NiPoint3* a_from, float a_force)
 		{
@@ -147,7 +166,7 @@ namespace KnockFix
 				o.at = Clock::now();
 				o.knockBefore = static_cast<int>(a_actor->AsActorState()->GetKnockState());
 				o.force = a_force;
-				o.from = Callers();
+				o.from = g_ownReset ? "DeliriumGate's own reset" : Callers();
 				std::scoped_lock l(g_lock);
 				if (g_origins.size() >= 64) {
 					g_origins.erase(g_origins.begin(), g_origins.begin() + 32);
@@ -280,6 +299,189 @@ namespace KnockFix
 			}
 		}
 
+		// ---------------------------------------------------------------- 21: checked afterwards, and the complete reset
+		// Skyrim's end of a knock-down clears the knock state and the bodies, not the behavior. Seen on the player
+		// (2026-12-30 01:29:13): knock state 0, and still stuck in the behavior's get-up, his body drawn 69 units off, no
+		// animation for 27 s, until a script's PushActorAway knocked him down once more and the whole get-up ran.
+		// So a repaired actor is checked, and one who is not all right goes through a genuine knock-down (Skyrim's own,
+		// force 0: no damage, no hit, no hostility).
+		struct After
+		{
+			Clock::time_point begun{};
+			Clock::time_point normal{};  // knock state normal since
+			Clock::time_point badSince{};  // not all right without a break since: one odd frame (a roll, a lunge) is not a case
+			bool              isNormal = false;
+			bool              bad = false;
+			int               resets = 0;
+			bool              force = false;  // asked for by GetUpFix: the first check is skipped
+			std::string       why;
+		};
+		std::unordered_map<RE::FormID, After>             g_after;   // main thread only
+		std::unordered_map<RE::FormID, Clock::time_point> g_inState;  // on her feet for Skyrim, in a ragdoll state for the behavior: since
+		std::unordered_map<RE::FormID, Clock::time_point> g_gaveUp;   // left alone until
+		constexpr double kCheckAfter = 1.0;                            // the behavior needs its blend back to standing
+		constexpr int    kResets = 3;
+		constexpr float  kComOff = 60.0f;
+
+		bool FirstPersonCamera()
+		{
+			auto* camera = RE::PlayerCamera::GetSingleton();
+			return camera && camera->IsInFirstPerson();
+		}
+
+		// what is still wrong with an actor whose knock state is normal; empty: she is all right
+		std::string Wrong(RE::Actor* a_actor, const Master& a_m)
+		{
+			std::string out;
+			if (a_actor->IsInRagdollState()) {
+				out += "still ragdolled; ";
+			}
+			if (a_m.known && a_m.Ragdoll()) {
+				out += "behavior still in state " + Text(a_m) + "; ";
+			}
+			// her skeleton is not redrawn while she is out of sight, so for anyone but the player this says nothing by itself
+			if (a_actor->IsPlayerRef() && a_m.known && !FirstPersonCamera()) {
+				if (const float com = GetUpFix::ComOff(a_actor); com > kComOff) {
+					out += std::format("body drawn {:.0f} units from its place; ", com);
+				}
+			}
+			return out;
+		}
+
+		std::string Controls(RE::Actor* a_actor)
+		{
+			auto* map = a_actor->IsPlayerRef() ? RE::ControlMap::GetSingleton() : nullptr;
+			return map ? std::format(", movement controls on: {}", map->IsMovementControlsEnabled()) : std::string{};
+		}
+
+		// may she be knocked down right now?
+		bool Free(RE::Actor* a_actor, const std::vector<std::uint32_t>& a_held)
+		{
+			auto* state = a_actor->AsActorState();
+			if (GameCalls::IsDead(a_actor) || state->GetLifeState() != RE::ACTOR_LIFE_STATE::kAlive || a_actor->GetActorRuntimeData().boolBits.any(RE::Actor::BOOL_BITS::kParalyzed) ||
+				state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal || state->IsSwimming() || a_actor->IsOnMount() || HeldByDelirium(a_actor, a_held) || Rules::StartReason(a_actor)) {
+				return false;
+			}
+			static const RE::BSFixedString kIsSynced{ "bIsSynced" };
+			if (bool synced = false; a_actor->GetGraphVariableBool(kIsSynced, synced) && synced) {
+				return false;
+			}
+			auto* controller = a_actor->GetCharController();
+			return !controller || controller->context.currentState == RE::hkpCharacterStateType::kOnGround;
+		}
+
+		// Skyrim's knock-down (SE 38858, AE 39895), what PushActorAway ends in
+		bool KnockDown(RE::Actor* a_actor)
+		{
+			auto* process = a_actor->GetActorRuntimeData().currentProcess;
+			if (!process || !process->middleHigh) {
+				return false;
+			}
+			static const REL::Relocation<Knock_t> func{ RELOCATION_ID(38858, 39895) };
+			auto                                  from = a_actor->GetPosition();
+			from.x += 10.0f;
+			g_ownReset = true;
+			func(process, a_actor, &from, 0.0f);
+			g_ownReset = false;
+			const auto knock = a_actor->AsActorState()->GetKnockState();
+			return knock != Knock::kNormal;
+		}
+
+		void Watch(RE::Actor* a_actor, const std::string& a_why, bool a_force, Clock::time_point a_now)
+		{
+			const auto id = a_actor->GetFormID();
+			if (const auto it = g_gaveUp.find(id); it != g_gaveUp.end()) {
+				if (a_now < it->second) {
+					return;
+				}
+				g_gaveUp.erase(it);
+			}
+			auto [it, fresh] = g_after.try_emplace(id);
+			if (fresh) {
+				it->second.begun = a_now;
+				it->second.why = a_why;
+			}
+			it->second.force = it->second.force || a_force;
+		}
+
+		// returns false when this actor is done
+		bool CheckAfter(RE::Actor* a_actor, After& a_a, Clock::time_point a_now, const std::vector<std::uint32_t>& a_held)
+		{
+			if (GameCalls::IsDead(a_actor) || Secs(a_a.begun, a_now) > 90.0) {
+				return false;
+			}
+			if (a_actor->AsActorState()->GetKnockState() != Knock::kNormal) {
+				a_a.isNormal = a_a.bad = false;  // down: Look() watches over it
+				return true;
+			}
+			if (!a_a.isNormal) {
+				a_a.isNormal = true;
+				a_a.normal = a_now;
+			}
+			if (!a_a.force && Secs(a_a.normal, a_now) < kCheckAfter) {
+				return true;
+			}
+			const auto m = Read(a_actor);
+			auto       wrong = Wrong(a_actor, m);
+			if (a_a.force && wrong.empty()) {
+				wrong = "asked for; ";
+			}
+			if (wrong.empty() && a_a.bad) {
+				a_a.bad = false;
+				a_a.normal = a_now;  // better now: looked at once more
+				return true;
+			}
+			if (wrong.empty()) {
+				logger::info("Knock-down: {:08X} {}: CHECKED, all right after {} complete reset(s) ({}): behavior {}, {}{}", a_actor->GetFormID(), Name(a_actor), a_a.resets, a_a.why, Text(m),
+					GetUpFix::BodyText(a_actor), Controls(a_actor));
+				return false;
+			}
+			if (!a_a.bad) {
+				a_a.bad = true;
+				a_a.badSince = a_now;
+			}
+			if (!a_a.force && Secs(a_a.badSince, a_now) < 0.7) {
+				return true;
+			}
+			if (!Free(a_actor, a_held)) {
+				return true;  // held, in a scene, in the air...: wait for it
+			}
+			if (a_a.resets >= kResets) {
+				g_gaveUp[a_actor->GetFormID()] = a_now + std::chrono::seconds(60);
+				logger::warn("Knock-down: {:08X} {}: FAILED, still not all right after {} complete resets ({}): {}behavior {}, {}{}. Left alone for 60 s", a_actor->GetFormID(), Name(a_actor),
+					a_a.resets, a_a.why, wrong, Text(m), GetUpFix::BodyText(a_actor), Controls(a_actor));
+				return false;
+			}
+			const auto before = GetUpFix::BodyText(a_actor);
+			++a_a.resets;
+			a_a.force = false;
+			a_a.isNormal = a_a.bad = false;
+			const bool down = KnockDown(a_actor);
+			logger::info("Knock-down: {:08X} {}: NOT all right ({}): {}behavior {}; complete reset {} of {}: knocked down by Skyrim itself with force 0 (took: {}), then its whole get-up; before: {}",
+				a_actor->GetFormID(), Name(a_actor), a_a.why, wrong, Text(m), a_a.resets, kResets, down, before);
+			return true;
+		}
+
+		// the knock state is normal, but the behavior sits in one of its ragdoll states (also after loading such a save)
+		void CheckInState(RE::Actor* a_actor, Clock::time_point a_now, const std::vector<std::uint32_t>& a_held)
+		{
+			const auto id = a_actor->GetFormID();
+			if (a_actor->AsActorState()->GetKnockState() != Knock::kNormal || a_actor->IsInRagdollState() || GameCalls::IsDead(a_actor) || g_after.contains(id) || !Free(a_actor, a_held)) {
+				g_inState.erase(id);
+				return;
+			}
+			const auto m = Read(a_actor);
+			if (!m.known || !m.Ragdoll()) {
+				g_inState.erase(id);
+				return;
+			}
+			const auto [it, fresh] = g_inState.try_emplace(id, a_now);
+			if (Secs(it->second, a_now) >= (a_actor->IsPlayerRef() ? Settings::stuckKnockPlayerSeconds : Settings::stuckKnockSeconds)) {
+				g_inState.erase(it);
+				Watch(a_actor, "standing for Skyrim, but the behavior stayed in its ragdoll or get-up state", false, a_now);
+			}
+		}
+
 		void Look(RE::Actor* a_actor, Clock::time_point a_now, const std::vector<std::uint32_t>& a_held)
 		{
 			if (!a_actor || !a_actor->Is3DLoaded() || a_actor->IsDisabled()) {
@@ -292,8 +494,9 @@ namespace KnockFix
 			if (knock < Knock::kExplode || knock > Knock::kGetUp) {
 				if (it != g_cases.end()) {
 					if (it->second.touched) {
-						logger::info("Knock-down: {:08X} {}: over after {:.1f} s: knock state {}, behavior {}, {}", id, Name(a_actor), Secs(it->second.down, a_now),
-							static_cast<int>(knock), Text(Read(a_actor)), GetUpFix::BodyText(a_actor));
+						logger::info("Knock-down: {:08X} {}: knock state {} after {:.1f} s, behavior {}, {}; checked in {:.0f} s", id, Name(a_actor), static_cast<int>(knock),
+							Secs(it->second.down, a_now), Text(Read(a_actor)), GetUpFix::BodyText(a_actor), kCheckAfter);
+						Watch(a_actor, "after a knock-down that would not end", false, a_now);
 					} else if (a_actor->IsPlayerRef() || g_normalLogged < 3) {
 						g_normalLogged += a_actor->IsPlayerRef() ? 0 : 1;
 						logger::info("Knock-down: {:08X} {}: normal, over after {:.1f} s (behavior was in FullyRagdoll: {}, now {}){}", id, Name(a_actor), Secs(it->second.down, a_now),
@@ -390,11 +593,12 @@ namespace KnockFix
 			// 4. nothing of this helped, or the get-up is over in the behavior and Skyrim did not hear it: end it
 			const bool   feet = knock == Knock::kGetUp && m.known && !m.Ragdoll();
 			const bool   waiting = knock == Knock::kQueued || knock == Knock::kGetUp;
-			const double limit = feet ? kFeetSeconds : (player ? Settings::stuckKnockPlayerSeconds : Settings::stuckKnockSeconds) + (m.known ? 2.0f : 0.0f);
+			const bool   deaf = knock == Knock::kQueued && m.state == kGetUpFromRagdoll;  // the behavior gets up, Skyrim did not hear it (a loaded save)
+			const double limit = feet || deaf ? kFeetSeconds : (player ? Settings::stuckKnockPlayerSeconds : Settings::stuckKnockSeconds) + (m.known ? 2.0f : 0.0f);
 			if (!waiting || same < limit || (c.ends > 0 && Secs(c.sent, a_now) < kEndAgain)) {
 				return;
 			}
-			if (feet) {
+			if (feet || deaf) {
 				if (auto* controller = a_actor->GetCharController(); controller && controller->context.currentState != RE::hkpCharacterStateType::kOnGround) {
 					return;  // in the air
 				}
@@ -409,7 +613,7 @@ namespace KnockFix
 			++c.ends;
 			c.sent = a_now;
 			c.touched = true;
-			logger::info("Knock-down: {:08X} {}: nothing changed for {:.1f} s (knock state {}, behavior {}): ended the way Skyrim ends a get-up, knock state now {}; before: {}; now: {}{}", id,
+			logger::info("Knock-down: {:08X} {}: nothing changed for {:.1f} s (knock state {}, behavior {}): knock state and bodies put back the way Skyrim ends a get-up (the behavior is checked next), knock state now {}; before: {}; now: {}{}", id,
 				Name(a_actor), same, static_cast<int>(knock), Text(m), static_cast<int>(state->GetKnockState()), before, GetUpFix::BodyText(a_actor), History(a_actor, a_now, 30.0));
 		}
 	}
@@ -450,6 +654,7 @@ namespace KnockFix
 		}
 		if (auto* ui = RE::UI::GetSingleton(); !ui || ui->GameIsPaused()) {
 			g_cases.clear();  // no time passes: every wait starts over
+			g_inState.clear();
 			return;
 		}
 		++g_tick;
@@ -462,8 +667,43 @@ namespace KnockFix
 				}
 			}
 		}
-		Look(RE::PlayerCharacter::GetSingleton(), now, held);
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		Look(player, now, held);
+		if (g_tick % 10 == 0) {
+			if (auto* lists = RE::ProcessLists::GetSingleton()) {
+				for (auto& h : lists->highActorHandles) {
+					if (const auto actor = h.get(); actor && !actor->IsPlayerRef() && actor->Is3DLoaded() && !actor->IsDisabled()) {
+						CheckInState(actor.get(), now, held);
+					}
+				}
+			}
+			if (player && player->Is3DLoaded()) {
+				CheckInState(player, now, held);
+			}
+		}
+		for (auto it = g_after.begin(); it != g_after.end();) {
+			auto* actor = RE::TESForm::LookupByID<RE::Actor>(it->first);
+			if (actor && actor->Is3DLoaded() && !actor->IsDisabled() && CheckAfter(actor, it->second, now, held)) {
+				++it;
+			} else {
+				it = g_after.erase(it);
+			}
+		}
 		std::erase_if(g_cases, [](const auto& a_kv) { return a_kv.second.seen != g_tick; });
+	}
+
+	void Reset(RE::Actor* a_actor, const std::string& a_why)
+	{
+		if (Settings::fixKnockDown && a_actor) {
+			Watch(a_actor, a_why, true, Clock::now());
+		}
+	}
+
+	void Verify(RE::Actor* a_actor, const std::string& a_why)
+	{
+		if (Settings::fixKnockDown && a_actor) {
+			Watch(a_actor, a_why, false, Clock::now());
+		}
 	}
 
 	void Clear()

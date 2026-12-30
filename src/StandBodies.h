@@ -32,5 +32,7 @@ namespace StandBodies
 	void Install();                   // data loaded: the hook on the passive driver update
 	void Tick();                      // main thread, from the watch
 	void Taken(RE::Actor* a_actor);   // Delirium is taking her now: hands off at once, not at the next Tick
+	bool        MoveBodies(RE::Actor* a_actor, const RE::NiPoint3& a_by);  // main thread (GetUpFix, 21): her ragdoll bodies moved, pose kept
+	std::string Driven(RE::Actor* a_actor);                                // which ragdoll update runs for her, for the log
 	void Clear();                     // main thread: a loading screen opens
 }

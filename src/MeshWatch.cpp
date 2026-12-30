@@ -13,6 +13,7 @@ namespace MeshWatch
 		{
 			Clock::time_point since{};
 			float             worst = 0.0f;
+			bool              logged = false;
 		};
 		std::unordered_map<RE::FormID, Bad> g_bad;  // main thread only
 		Clock::time_point                   g_last{};
@@ -118,17 +119,25 @@ namespace MeshWatch
 			const auto it = g_bad.find(id);
 			if (f.count == 0) {
 				if (it != g_bad.end()) {
-					logger::info("Stretched mesh: {:08X} {}: over after {:.1f} s (worst {:.0f} units)", id, actor->GetName(),
+					if (it->second.logged) {
+						logger::info("Stretched mesh: {:08X} {}: over after {:.1f} s (worst {:.0f} units)", id, actor->GetName(),
 						std::chrono::duration<double>(now - it->second.since).count(), it->second.worst);
+					}
 					g_bad.erase(it);
 				}
 				continue;
 			}
-			if (it != g_bad.end()) {
-				it->second.worst = std::max(it->second.worst, f.by);
+			// 21: only what is still there at the next look. A bow just taken in hand is hung on her before its own bones get their
+			// first place in the world (they still are at the world's origin, 7000 units away here): gone within half a second.
+			if (it == g_bad.end()) {
+				g_bad[id] = { now, f.by, false };
 				continue;
 			}
-			g_bad[id] = { now, f.by };
+			it->second.worst = std::max(it->second.worst, f.by);
+			if (it->second.logged) {
+				continue;
+			}
+			it->second.logged = true;
 			const auto    handle = actor->GetHandle();
 			std::uint32_t native = 0;
 			std::memcpy(&native, &handle, sizeof(native));

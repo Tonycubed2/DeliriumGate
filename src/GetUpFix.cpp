@@ -1,6 +1,8 @@
 #include "GetUpFix.h"
 #include "Core.h"
+#include "KnockFix.h"
 #include "Settings.h"
+#include "StandBodies.h"
 
 namespace GetUpFix
 {
@@ -10,7 +12,20 @@ namespace GetUpFix
 	{
 		using Clock = std::chrono::steady_clock;
 		std::unordered_map<RE::FormID, Clock::time_point> g_since;       // stuck get-up: first seen (main thread only)
-		std::unordered_map<RE::FormID, Clock::time_point> g_looseSince;  // loose ragdoll: first seen (main thread only)
+
+		// loose ragdoll (main thread only). 21: repairs are counted, and a skeleton that is not being redrawn is told apart
+		struct Loose
+		{
+			Clock::time_point since{};       // loose since
+			Clock::time_point moved{};       // her drawn COM bone last changed
+			Clock::time_point repaired{};    // the last repair
+			Clock::time_point stillLogged{};
+			Clock::time_point seen{};
+			RE::NiPoint3      com{};
+			bool              loose = false;
+			int               repairs = 0;
+		};
+		std::unordered_map<RE::FormID, Loose> g_loose;
 
 		const char* Name(RE::Actor* a_actor)
 		{
@@ -134,8 +149,9 @@ namespace GetUpFix
 			const bool  removed = EndBody(a_actor);
 			state->actorState1.knockState = RE::KNOCK_STATE_ENUM::kNormal;  // what Skyrim's own get-up end does last
 			a_actor->EvaluatePackage();
+			KnockFix::Verify(a_actor, "after a get-up that would not end");
 			a_next.erase(id);
-			g_looseSince.erase(id);
+			g_loose.erase(id);
 			logger::info("Stuck get-up: {:08X} {}: standing but still in Skyrim's get-up state after {:.1f} s (knock state 6, not ragdolled, "
 			             "not held by Delirium): get-up ended the way Skyrim ends it: ragdoll {} (before: {}; drawn COM {:.0f} units from its place; "
 			             "now: {}), knock state set back to normal, AI package picked again",
@@ -143,7 +159,30 @@ namespace GetUpFix
 				Text(before), comBefore, Text(Count(a_actor)));
 		}
 
-		void CheckLoose(RE::Actor* a_actor, Clock::time_point a_now, std::unordered_map<RE::FormID, Clock::time_point>& a_next)
+		RE::NiAVObject* Com(RE::Actor* a_actor)
+		{
+			auto* root = a_actor->Get3D();
+			return root ? root->GetObjectByName(RE::BSFixedString("NPC COM [COM ]")) : nullptr;
+		}
+
+		// Where her place, her 3D root and her drawn COM are, for the log
+		std::string Where(RE::Actor* a_actor)
+		{
+			auto* root = a_actor->Get3D();
+			auto* com = Com(a_actor);
+			if (!root || !com) {
+				return "no skeleton";
+			}
+			const auto pos = a_actor->GetPosition();
+			auto*      camera = RE::Main::WorldRootCamera();
+			float      x = 0.0f, y = 0.0f, z = -1.0f;
+			const bool on = camera && camera->WorldPtToScreenPt3(com->world.translate, x, y, z, 1e-5f) && z > 0.0f &&
+			                x >= 0.0f && x <= 1.0f && y >= 0.0f && y <= 1.0f;
+			return std::format("place {:.0f} {:.0f} {:.0f}, 3D root {:.0f} units from it, drawn COM at {:.0f} {:.0f} {:.0f}, root flags {:X}, in the camera's view {}", pos.x, pos.y, pos.z,
+				(root->world.translate - pos).Length(), com->world.translate.x, com->world.translate.y, com->world.translate.z, static_cast<std::uint32_t>(root->GetFlags().underlying()), on);
+		}
+
+		void CheckLoose(RE::Actor* a_actor, Clock::time_point a_now)
 		{
 			if (!a_actor || a_actor->IsDead() || !a_actor->Is3DLoaded()) {
 				return;
@@ -158,28 +197,76 @@ namespace GetUpFix
 			if (a_actor->GetGraphVariableBool(kIsSynced, synced) && synced) {
 				return;  // paired animation / kill move: the other mod's
 			}
-			const auto bodies = Count(a_actor);
+			const auto id = a_actor->GetFormID();
+			auto       it = g_loose.find(id);
+			// bodies moving, but her drawn body is still where it belongs: a short hit reaction (Precision, Delirium)
+			const float com = ComDistance(a_actor);
+			const auto  bodies = com >= Settings::looseRagdollDistance ? Count(a_actor) : Bodies{};
 			if (bodies.moving == 0) {
+				if (it != g_loose.end()) {
+					it->second.loose = false;
+				}
 				return;
 			}
-			const float com = ComDistance(a_actor);
-			if (com < Settings::looseRagdollDistance) {
-				return;  // bodies moving, but her drawn body is still where it belongs (a short hit reaction)
+			auto* node = Com(a_actor);
+			if (!node) {
+				return;
 			}
-			const auto id = a_actor->GetFormID();
-			auto       it = g_looseSince.find(id);
-			const auto since = it != g_looseSince.end() ? it->second : a_now;
-			a_next[id] = since;
-			const double secs = std::chrono::duration<double>(a_now - since).count();
+			auto& l = it != g_loose.end() ? it->second : g_loose[id];
+			l.seen = a_now;
+			if (!l.loose) {
+				l.loose = true;
+				l.since = l.moved = a_now;
+				l.com = node->world.translate;
+				if (l.repairs > 0 && a_now - l.repaired > std::chrono::seconds(10)) {
+					l.repairs = 0;  // the last one held: a new case
+				}
+				return;
+			}
+			if (const auto& t = node->world.translate; t.x != l.com.x || t.y != l.com.y || t.z != l.com.z) {
+				l.com = t;
+				l.moved = a_now;
+			}
+			const double secs = std::chrono::duration<double>(a_now - l.since).count();
 			if (secs < Settings::looseRagdollSeconds) {
 				return;
 			}
-			const bool removed = EndBody(a_actor);
-			a_next.erase(id);
+			// Skyrim does not redraw the skeleton of an actor who is out of sight: her bones stay where they were last drawn
+			// while she herself goes on. A living skeleton moves in every frame (breathing alone does it), so one that has not
+			// moved at all is such a leftover. There is nothing to repair: it is put right when she is next drawn.
+			if (std::chrono::duration<double>(a_now - l.moved).count() >= 0.4) {
+				if (a_now - l.stillLogged > std::chrono::seconds(60)) {
+					l.stillLogged = a_now;
+					logger::info("Loose ragdoll: {:08X} {}: her skeleton is not being redrawn at the moment, so its {:.0f} units from her place say nothing: left alone ({}; {})", id, Name(a_actor), com,
+						Text(bodies), Where(a_actor));
+				}
+				return;
+			}
+			if (l.repairs >= 3 && a_now - l.repaired < std::chrono::seconds(60)) {
+				return;  // tried everything, logged: not over and over
+			}
+			if (l.repairs >= 3) {
+				l.repairs = 0;
+			}
+			const auto  before = Where(a_actor);
+			const char* what = "";
+			if (l.repairs == 0) {
+				what = EndBody(a_actor) ? "ragdoll taken out of the physics world, body back to biped and keyframed (as Skyrim ends a get-up)" : "ragdoll NOT in a world graph: constraints reset only";
+			} else if (l.repairs == 1) {
+				// somebody (Delirium, Precision) put the ragdoll back into the world and it is still over there: bring its bodies to her
+				const auto pos = a_actor->GetPosition();
+				const auto by = RE::NiPoint3(pos.x, pos.y, pos.z + 70.0f * a_actor->GetScale()) - node->world.translate;
+				what = StandBodies::MoveBodies(a_actor, by) ? "the last repair did not hold: her ragdoll bodies brought to her place, in the pose they had" : "the last repair did not hold, and there were no bodies to bring to her";
+			} else {
+				what = "two repairs did not hold: complete reset (Skyrim's own knock-down and get-up)";
+				KnockFix::Reset(a_actor, "drawn away from her place, two repairs did not hold");
+			}
+			++l.repairs;
+			l.repaired = a_now;
+			l.loose = false;
 			logger::info("Loose ragdoll: {:08X} {}: standing (knock state normal, not ragdolled, not held by Delirium) but her ragdoll bodies moved by "
-			             "themselves for {:.1f} s and her drawn body was {:.0f} units from her real place ({}): ragdoll {}; now {}, drawn COM {:.0f} units from its place",
-				id, Name(a_actor), secs, com, Text(bodies), removed ? "taken out of the physics world, body back to biped and keyframed (as Skyrim ends a get-up)" : "NOT in a world graph: constraints reset only",
-				Text(Count(a_actor)), ComDistance(a_actor));
+			             "themselves for {:.1f} s and her drawn body was {:.0f} units from her real place ({}; {}; {}): repair {}: {}; now {}",
+				id, Name(a_actor), secs, com, Text(bodies), before, StandBodies::Driven(a_actor), l.repairs, what, Text(Count(a_actor)));
 		}
 	}
 
@@ -241,6 +328,8 @@ namespace GetUpFix
 			!controller ? "none" : controller->context.currentState == RE::hkpCharacterStateType::kOnGround ? "on the ground" : "not on the ground");
 	}
 
+	float ComOff(RE::Actor* a_actor) { return ComDistance(a_actor); }
+
 	float FastestBody(RE::Actor* a_actor)
 	{
 		std::vector<RE::NiAVObject*> nodes;
@@ -270,7 +359,7 @@ namespace GetUpFix
 			return;
 		}
 		const auto                                        now = Clock::now();
-		std::unordered_map<RE::FormID, Clock::time_point> next, nextLoose;
+		std::unordered_map<RE::FormID, Clock::time_point> next;
 		std::vector<RE::NiPointer<RE::Actor>>             actors;
 		for (auto& h : lists->highActorHandles) {
 			if (auto actor = h.get()) {
@@ -285,10 +374,10 @@ namespace GetUpFix
 				CheckStuck(actor.get(), now, next);
 			}
 			if (Settings::fixLooseRagdoll) {
-				CheckLoose(actor.get(), now, nextLoose);
+				CheckLoose(actor.get(), now);
 			}
 		}
 		g_since = std::move(next);
-		g_looseSince = std::move(nextLoose);
+		std::erase_if(g_loose, [&](const auto& a_kv) { return now - a_kv.second.seen > std::chrono::seconds(120); });
 	}
 }
